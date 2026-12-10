@@ -13,7 +13,8 @@ struct AppUpdateTests {
             ("AppUpdateService detects GitHub repo from app-update.yml and kMDItemWhereFroms", { try testGitHubBundleMetadataDetection() }),
             ("AppUpdateService persists custom GitHub repo mappings per bundle ID", { testCustomGitHubRepoPersistence() }),
             ("AppUpdateService checks manual and auto-detected GitHub releases end to end", { try await testGitHubEndToEndUpdateChecking() }),
-            ("AppUpdateService prioritizes Homebrew Cask over Sparkle for Homebrew-installed apps", { try await testHomebrewInstalledPrioritizesCaskOverSparkle() })
+            ("AppUpdateService prioritizes Homebrew Cask over Sparkle for Homebrew-installed apps", { try await testHomebrewInstalledPrioritizesCaskOverSparkle() }),
+            ("AppUpdateService handles parenthesized Sparkle versions and build numbers", { try await testSparkleParenthesizedVersionAndBuildComparison() })
         ]
 
         for (name, test) in tests {
@@ -35,6 +36,12 @@ struct AppUpdateTests {
         expect(AppVersionComparator.isRollingVersion("latest"))
         expect(AppVersionComparator.isRollingVersion("AUTO"))
         expect(!AppVersionComparator.isNewer("latest", than: "1.0.0"))
+        expectEqual(AppVersionComparator.normalize("5.34(14042)"), "5.34")
+        expectEqual(AppVersionComparator.normalize("5.34 (14042)"), "5.34")
+        expect(!AppVersionComparator.isNewer("5.34(14042)", than: "5.34"))
+        expect(!AppVersionComparator.isNewer("5.34 (14042)", than: "5.34"))
+        expect(AppVersionComparator.isNewer("5.35(14050)", than: "5.34"))
+        expect(!AppVersionComparator.isNewer("5.34-beta.1 (14042)", than: "5.34"))
     }
 
     private static func testSparkleAppcastParsing() {
@@ -867,6 +874,90 @@ struct AppUpdateTests {
         expectEqual(nonBrew.updatesAvailable.first?.installedViaHomebrew, false)
     }
 
+    private static func testSparkleParenthesizedVersionAndBuildComparison() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacZestKit-SparkleFolxTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folxFeedURL = "https://mock.local/folx/settings.xml"
+        let folxAppcastXML = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+          <channel>
+            <item>
+              <title>Version 5.34(14042)</title>
+              <enclosure url="https://mock.local/folx/Folx.dmg" sparkle:shortVersionString="5.34(14042)" sparkle:version="14042" />
+            </item>
+          </channel>
+        </rss>
+        """
+
+        let multiBuildAppcastXML = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+          <channel>
+            <item>
+              <enclosure url="https://mock.local/folx/Folx-14041.dmg" sparkle:shortVersionString="5.34(14041)" sparkle:version="14041" />
+            </item>
+            <item>
+              <enclosure url="https://mock.local/folx/Folx-14042.dmg" sparkle:shortVersionString="5.34(14042)" sparkle:version="14042" />
+            </item>
+          </channel>
+        </rss>
+        """
+        let bestRelease = AppUpdateService.parseSparkleAppcast(Data(multiBuildAppcastXML.utf8))
+        expectEqual(bestRelease?.version, "5.34(14042)")
+        expectEqual(bestRelease?.buildVersion, "14042")
+
+        let service = AppUpdateService(
+            fetcher: { url in
+                if url == AppUpdateService.defaultCaskAPIURL {
+                    return Data("[]".utf8)
+                }
+                if url.absoluteString == folxFeedURL {
+                    return Data(folxAppcastXML.utf8)
+                }
+                throw URLError(.fileDoesNotExist)
+            },
+            installedCaskTokensProvider: { [] },
+            isHomebrewAvailableProvider: { false }
+        )
+
+        let cases: [(name: String, bundleVersion: String?, expectUpdate: Bool)] = [
+            ("FolxSameBuild", "14042", false),
+            ("FolxOlderBuild", "14041", true),
+            ("FolxNewerBuild", "14050", false),
+            ("FolxNoBuild", nil, false)
+        ]
+
+        for testCase in cases {
+            let appURL = try createAppBundle(
+                in: root,
+                name: testCase.name,
+                bundleID: "com.eltima.Folx3.\(testCase.name)",
+                version: "5.34",
+                bundleVersion: testCase.bundleVersion,
+                sparkleFeedURL: folxFeedURL
+            )
+            let app = makeApp(
+                url: appURL,
+                name: testCase.name,
+                bundleID: "com.eltima.Folx3.\(testCase.name)",
+                version: "5.34"
+            )
+            let result = await service.checkUpdate(for: app)
+            if testCase.expectUpdate {
+                expectEqual(result.isUpdateAvailable, true)
+                expectEqual(result.source, .sparkle)
+                expectEqual(result.latestVersion, "5.34(14042)")
+            } else {
+                expectEqual(result.isUpToDate, true)
+                expectEqual(result.source, .sparkle)
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private static func createAppBundle(
@@ -874,6 +965,7 @@ struct AppUpdateTests {
         name: String,
         bundleID: String,
         version: String,
+        bundleVersion: String? = nil,
         hasMASReceipt: Bool = false,
         sparkleFeedURL: String? = nil
     ) throws -> URL {
@@ -887,6 +979,9 @@ struct AppUpdateTests {
             "CFBundleShortVersionString": version,
             "CFBundlePackageType": "APPL"
         ]
+        if let bundleVersion {
+            plist["CFBundleVersion"] = bundleVersion
+        }
         if let sparkleFeedURL {
             plist["SUFeedURL"] = sparkleFeedURL
         }

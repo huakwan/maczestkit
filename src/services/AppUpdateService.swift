@@ -47,8 +47,21 @@ struct AppUpdateService: Sendable {
 
     struct SparkleRelease: Equatable, Sendable {
         let version: String
+        let buildVersion: String?
         let downloadURL: URL?
         let releaseNotes: String?
+
+        init(
+            version: String,
+            buildVersion: String? = nil,
+            downloadURL: URL?,
+            releaseNotes: String?
+        ) {
+            self.version = version
+            self.buildVersion = buildVersion
+            self.downloadURL = downloadURL
+            self.releaseNotes = releaseNotes
+        }
     }
 
     struct GitHubRelease: Equatable, Sendable {
@@ -60,6 +73,7 @@ struct AppUpdateService: Sendable {
     struct BundleUpdateMetadata: Equatable, Sendable {
         let isAppStore: Bool
         let sparkleFeedURL: URL?
+        let bundleVersion: String?
         let detectedGitHubRepo: GitHubRepo?
     }
 
@@ -287,7 +301,11 @@ struct AppUpdateService: Sendable {
         if let feedURL = metadata.sparkleFeedURL,
            let data = try? await fetcher(feedURL),
            let release = Self.parseSparkleAppcast(data) {
-            if AppVersionComparator.isNewer(release.version, than: currentVersion) {
+            if Self.isNewerSparkleRelease(
+                release,
+                thanCurrentVersion: currentVersion,
+                currentBuildVersion: metadata.bundleVersion
+            ) {
                 return AppUpdateResult(
                     appURL: app.url,
                     appName: app.name,
@@ -468,14 +486,22 @@ struct AppUpdateService: Sendable {
 
         let infoPlistURL = contentsURL.appendingPathComponent("Info.plist", isDirectory: false)
         var sparkleFeedURL: URL?
+        var bundleVersion: String?
         if let data = try? Data(contentsOf: infoPlistURL),
-           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-           let rawFeed = plist["SUFeedURL"] as? String {
-            let trimmed = rawFeed.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let parsed = URL(string: trimmed),
-               let scheme = parsed.scheme?.lowercased(),
-               scheme == "https" || scheme == "http" {
-                sparkleFeedURL = parsed
+           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+            if let rawFeed = plist["SUFeedURL"] as? String {
+                let trimmed = rawFeed.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let parsed = URL(string: trimmed),
+                   let scheme = parsed.scheme?.lowercased(),
+                   scheme == "https" || scheme == "http" {
+                    sparkleFeedURL = parsed
+                }
+            }
+            if let rawBuild = plist["CFBundleVersion"] as? String {
+                let trimmedBuild = rawBuild.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedBuild.isEmpty {
+                    bundleVersion = trimmedBuild
+                }
             }
         }
 
@@ -492,6 +518,7 @@ struct AppUpdateService: Sendable {
         return BundleUpdateMetadata(
             isAppStore: isAppStore,
             sparkleFeedURL: sparkleFeedURL,
+            bundleVersion: bundleVersion,
             detectedGitHubRepo: detectedGitHubRepo
         )
     }
@@ -715,6 +742,26 @@ struct AppUpdateService: Sendable {
         }
     }
 
+    static func isNewerSparkleRelease(
+        _ candidate: SparkleRelease,
+        thanCurrentVersion currentVersion: String,
+        currentBuildVersion: String?
+    ) -> Bool {
+        if AppVersionComparator.isNewer(candidate.version, than: currentVersion) {
+            return true
+        }
+        if AppVersionComparator.isNewer(currentVersion, than: candidate.version) {
+            return false
+        }
+        if let candidateBuild = candidate.buildVersion,
+           let currentBuild = currentBuildVersion,
+           !candidateBuild.isEmpty,
+           !currentBuild.isEmpty {
+            return AppVersionComparator.isNewer(candidateBuild, than: currentBuild)
+        }
+        return false
+    }
+
     static func parseSparkleAppcast(_ data: Data) -> SparkleRelease? {
         let parser = SparkleAppcastXMLParser(data: data)
         let items = parser.parse()
@@ -722,7 +769,11 @@ struct AppUpdateService: Sendable {
         for item in items {
             guard !item.version.isEmpty else { continue }
             if let currentBest = best {
-                if AppVersionComparator.isNewer(item.version, than: currentBest.version) {
+                if isNewerSparkleRelease(
+                    item,
+                    thanCurrentVersion: currentBest.version,
+                    currentBuildVersion: currentBest.buildVersion
+                ) {
                     best = item
                 }
             } else {
@@ -1091,11 +1142,14 @@ private final class SparkleAppcastXMLParser: NSObject, XMLParserDelegate {
             if !trimmed.isEmpty { channel = trimmed }
         case "item":
             if (itemOS == nil || itemOS == "macos") && channel == nil {
-                let version = !shortVersionString.isEmpty ? shortVersionString : buildVersion
+                let trimmedShort = shortVersionString.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedBuild = buildVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+                let version = !trimmedShort.isEmpty ? trimmedShort : trimmedBuild
                 if !version.isEmpty {
                     releases.append(
                         AppUpdateService.SparkleRelease(
                             version: version,
+                            buildVersion: trimmedBuild.isEmpty ? nil : trimmedBuild,
                             downloadURL: enclosureURL ?? linkURL,
                             releaseNotes: descriptionText.isEmpty ? nil : descriptionText
                         )

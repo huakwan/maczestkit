@@ -274,6 +274,9 @@ enum AppVersionComparator {
         if let plusIndex = value.firstIndex(of: "+") {
             value = String(value[..<plusIndex])
         }
+        if let parenIndex = value.firstIndex(of: "("), parenIndex > value.startIndex {
+            value = String(value[..<parenIndex])
+        }
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
