@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.2](https://github.com/huakwan/maczestkit/compare/v1.3.1...v1.3.2) (2026-12-10)
+
+### Features
+
+* docs add app showcase and download landing page ([734b8b8](https://github.com/huakwan/maczestkit/commit/734b8b827fdd6ad0aaf6783828ca9d56b19505ab))
+* docs add cloudflare web analytics ([397d807](https://github.com/huakwan/maczestkit/commit/397d80726584b4d2da8ce5b88d2348b9b67f5304))
+
+### Bug Fixes
+
+* docs center module titles and sync system junk icon ([650e76d](https://github.com/huakwan/maczestkit/commit/650e76d15a13645d779558df9ba5806283f1be84))
+* updates handle parenthesized sparkle build versions ([df05f26](https://github.com/huakwan/maczestkit/commit/df05f262f3efdf7054320dd258e9e79dd6307c18))
+
 ## [1.3.1](https://github.com/huakwan/maczestkit/compare/v1.3.0...v1.3.1) (2026-12-03)
 
 ### Features
