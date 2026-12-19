@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.3](https://github.com/huakwan/maczestkit/compare/v1.3.2...v1.3.3) (2026-12-19)
+
+### Bug Fixes
+
+* window center main window on launch and reopen ([f06bba4](https://github.com/huakwan/maczestkit/commit/f06bba45dc3bd84e19b005d2d9637a434cf506af))
+
 ## [1.3.2](https://github.com/huakwan/maczestkit/compare/v1.3.1...v1.3.2) (2026-12-10)
 
 ### Features
