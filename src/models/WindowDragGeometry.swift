@@ -58,4 +58,32 @@ struct WindowDragGeometry: Sendable {
         }
         return CGPoint(x: origin.x, y: maxTop - windowSize.height)
     }
+
+    /// Computes a centered window origin within the visible frame of the screen
+    /// containing the mouse cursor (falling back to the provided visible frame).
+    static func centeredOrigin(
+        windowSize: CGSize,
+        mouseLocation: CGPoint,
+        screenFrames: [CGRect],
+        visibleFrames: [CGRect],
+        fallbackVisibleFrame: CGRect? = nil
+    ) -> CGPoint? {
+        let resolvedVisibleFrame: CGRect?
+        if let index = screenFrames.firstIndex(where: { $0.contains(mouseLocation) }),
+           index < visibleFrames.count {
+            resolvedVisibleFrame = visibleFrames[index]
+        } else {
+            resolvedVisibleFrame = fallbackVisibleFrame ?? visibleFrames.first
+        }
+
+        guard let visibleFrame = resolvedVisibleFrame else {
+            return nil
+        }
+
+        let centeredX = visibleFrame.origin.x + floor((visibleFrame.width - windowSize.width) / 2)
+        let centeredY = visibleFrame.origin.y + floor((visibleFrame.height - windowSize.height) / 2)
+        let clampedX = max(visibleFrame.origin.x, centeredX)
+        let clampedY = min(centeredY, visibleFrame.maxY - windowSize.height)
+        return CGPoint(x: clampedX, y: clampedY)
+    }
 }

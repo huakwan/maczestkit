@@ -156,6 +156,7 @@ struct MacZestKitApp: App {
                 }
         }
         .defaultSize(Self.initialWindowFrameSize)
+        .defaultPosition(.center)
         .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -228,6 +229,8 @@ private struct InitialWindowSize: NSViewRepresentable {
         private var activeDrag: ActiveDrag?
         private var eventMonitor: Any?
         private var resignObserver: NSObjectProtocol?
+        private var windowObservers: [NSObjectProtocol] = []
+        private var needsCentering = true
 
         init(size: CGSize, setMinimumContentSize: @escaping (CGSize) -> Void) {
             self.size = size
@@ -245,28 +248,94 @@ private struct InitialWindowSize: NSViewRepresentable {
             if let resignObserver {
                 NotificationCenter.default.removeObserver(resignObserver)
             }
+            for observer in windowObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window, window !== configuredWindow else { return }
             configuredWindow = window
+            needsCentering = true
             installDragMonitorIfNeeded()
+            installWindowObservers(for: window)
 
             // Apply the starting size after SwiftUI sets up the window's frame autosave.
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, let window, self.window === window else { return }
                 window.setFrameAutosaveName("")
 
-                var frame = window.frame
+                let frame = window.frame
                 self.setMinimumContentSize(CGSize(
                     width: self.size.width - (frame.width - self.bounds.width),
                     height: self.size.height - (frame.height - self.bounds.height)
                 ))
                 window.minSize = self.size
-                frame.origin.y += frame.height - self.size.height
-                frame.size = self.size
-                window.setFrame(frame, display: true)
+                self.centerWindow(window, size: self.size)
+                self.needsCentering = false
+            }
+        }
+
+        private func installWindowObservers(for window: NSWindow) {
+            for observer in windowObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            let center = NotificationCenter.default
+            windowObservers = [
+                center.addObserver(
+                    forName: NSWindow.willCloseNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self] _ in
+                    self?.needsCentering = true
+                },
+                center.addObserver(
+                    forName: NSWindow.didBecomeKeyNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self, weak window] _ in
+                    guard let window else { return }
+                    self?.centerWindowIfNeeded(window)
+                },
+                center.addObserver(
+                    forName: NSWindow.didBecomeMainNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self, weak window] _ in
+                    guard let window else { return }
+                    self?.centerWindowIfNeeded(window)
+                }
+            ]
+        }
+
+        private func centerWindowIfNeeded(_ window: NSWindow) {
+            guard needsCentering else { return }
+            needsCentering = false
+            centerWindow(window)
+        }
+
+        private func centerWindow(_ window: NSWindow, size: CGSize? = nil) {
+            guard !window.styleMask.contains(.fullScreen) else { return }
+            let targetSize = size ?? window.frame.size
+            let screens = NSScreen.screens
+            let fallbackVisibleFrame = (NSScreen.main ?? window.screen)?.visibleFrame
+            if let origin = WindowDragGeometry.centeredOrigin(
+                windowSize: targetSize,
+                mouseLocation: NSEvent.mouseLocation,
+                screenFrames: screens.map(\.frame),
+                visibleFrames: screens.map(\.visibleFrame),
+                fallbackVisibleFrame: fallbackVisibleFrame
+            ) {
+                window.setFrame(CGRect(origin: origin, size: targetSize), display: true)
+            } else {
+                if size != nil {
+                    var frame = window.frame
+                    frame.origin.y += frame.height - targetSize.height
+                    frame.size = targetSize
+                    window.setFrame(frame, display: true)
+                }
+                window.center()
             }
         }
 

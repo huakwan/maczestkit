@@ -6,7 +6,8 @@ enum WindowDragGeometryTests {
         let tests: [(String, () throws -> Void)] = [
             ("Window drag geometry accepts header hits and excludes edges and traffic lights", testShouldStartDrag),
             ("Window drag geometry preserves vertical mouse offset across stacked monitors", testDraggedOriginAcrossStackedMonitors),
-            ("Window drag geometry clamps top edge below target menu bar on release", testClampedReleaseOrigin)
+            ("Window drag geometry clamps top edge below target menu bar on release", testClampedReleaseOrigin),
+            ("Window drag geometry centers window on active screen visible frame", testCenteredOrigin)
         ]
 
         for (name, test) in tests {
@@ -161,6 +162,81 @@ enum WindowDragGeometryTests {
             visibleFrames: visibles
         )
         expectEqual(clampedBottom, CGPoint(x: 150, y: 283))
+    }
+
+    private static func testCenteredOrigin() {
+        let windowSize = CGSize(width: 1150, height: 736)
+        let bottomScreen = CGRect(x: 0, y: 0, width: 1680, height: 1050)
+        let bottomVisible = CGRect(x: 0, y: 61, width: 1680, height: 958)
+        let topScreen = CGRect(x: -424, y: 1050, width: 2560, height: 1440)
+        let topVisible = CGRect(x: -424, y: 1050, width: 2560, height: 1409)
+
+        let screens = [bottomScreen, topScreen]
+        let visibles = [bottomVisible, topVisible]
+
+        // Mouse on bottom screen -> centered within bottomVisible
+        // x: 0 + floor((1680 - 1150) / 2) = 265
+        // y: 61 + floor((958 - 736) / 2) = 172
+        let onBottom = WindowDragGeometry.centeredOrigin(
+            windowSize: windowSize,
+            mouseLocation: CGPoint(x: 500, y: 500),
+            screenFrames: screens,
+            visibleFrames: visibles
+        )
+        expectEqual(onBottom, CGPoint(x: 265, y: 172))
+
+        // Mouse on top stacked screen -> centered within topVisible
+        // x: -424 + floor((2560 - 1150) / 2) = -424 + 705 = 281
+        // y: 1050 + floor((1409 - 736) / 2) = 1050 + 336 = 1386
+        let onTop = WindowDragGeometry.centeredOrigin(
+            windowSize: windowSize,
+            mouseLocation: CGPoint(x: 100, y: 1500),
+            screenFrames: screens,
+            visibleFrames: visibles
+        )
+        expectEqual(onTop, CGPoint(x: 281, y: 1386))
+
+        // Mouse outside all screens -> uses fallbackVisibleFrame
+        let fallback = CGRect(x: 100, y: 50, width: 1400, height: 900)
+        // x: 100 + floor((1400 - 1150) / 2) = 225
+        // y: 50 + floor((900 - 736) / 2) = 132
+        let usingFallback = WindowDragGeometry.centeredOrigin(
+            windowSize: windowSize,
+            mouseLocation: CGPoint(x: 9999, y: 9999),
+            screenFrames: screens,
+            visibleFrames: visibles,
+            fallbackVisibleFrame: fallback
+        )
+        expectEqual(usingFallback, CGPoint(x: 225, y: 132))
+
+        // Mouse outside all screens with no fallback -> uses first visibleFrame
+        let usingFirst = WindowDragGeometry.centeredOrigin(
+            windowSize: windowSize,
+            mouseLocation: CGPoint(x: 9999, y: 9999),
+            screenFrames: screens,
+            visibleFrames: visibles
+        )
+        expectEqual(usingFirst, CGPoint(x: 265, y: 172))
+
+        // Window larger than visibleFrame -> left >= visible.origin.x, top <= visible.maxY
+        let smallScreen = CGRect(x: 20, y: 40, width: 1000, height: 600) // maxY = 640
+        let oversized = WindowDragGeometry.centeredOrigin(
+            windowSize: windowSize,
+            mouseLocation: CGPoint(x: 100, y: 100),
+            screenFrames: [smallScreen],
+            visibleFrames: [smallScreen]
+        )
+        // x clamped to 20, y clamped to 640 - 736 = -96
+        expectEqual(oversized, CGPoint(x: 20, y: -96))
+
+        // Empty visibleFrames and nil fallback -> nil
+        let none = WindowDragGeometry.centeredOrigin(
+            windowSize: windowSize,
+            mouseLocation: .zero,
+            screenFrames: [],
+            visibleFrames: []
+        )
+        expectEqual(none, nil)
     }
 }
 
