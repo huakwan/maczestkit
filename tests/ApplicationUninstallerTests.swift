@@ -37,6 +37,7 @@ struct ApplicationUninstallerTests {
             ("Computes disk space metrics and reads startup volume", { try $0.testDiskSpaceCalculationAndStartupVolume() }),
             ("Discovers Trash folders, skips symlinks, and tracks signature changes", { try $0.testTrashDiscoverySizeAndSignature() }),
             ("Empties Trash safely without following symlinks and reports failures", { try $0.testEmptyTrashRemovesItemsSafelyAndReportsFailures() }),
+            ("Plays empty Trash sound only when UI audio is enabled and file exists", { try $0.testEmptyTrashSoundServiceRespectsPreferencesAndFilePresence() }),
             ("Reports needsAccess when primary Trash directory is unreadable", { try $0.testTrashNeedsAccessWhenUnreadable() })
         ]
 
@@ -849,6 +850,7 @@ struct ApplicationUninstallerTests {
 
         let result = service.emptyTrash()
         expectEqual(result.failedCount, 0)
+        expectEqual(result.removedCount, 3)
         expect(result.freedBytes > 0)
         expect(FileManager.default.fileExists(atPath: outsideTarget.path))
         expect(FileManager.default.fileExists(atPath: dsStore.path))
@@ -879,8 +881,51 @@ struct ApplicationUninstallerTests {
 
         let failureResult = failingService.emptyTrash()
         expectEqual(failureResult.failedCount, 2)
+        expectEqual(failureResult.removedCount, 0)
         expectEqual(failureResult.freedBytes, 0)
         expectEqual(unlockedPaths.names, ["locked.txt"])
+    }
+
+    @MainActor
+    func testEmptyTrashSoundServiceRespectsPreferencesAndFilePresence() throws {
+        let soundFile = fixture.root.appendingPathComponent("empty-trash.aif")
+        try Data([0, 1, 2, 3]).write(to: soundFile)
+
+        var playedURLs: [URL] = []
+        let enabledService = SystemSoundService(
+            soundURL: soundFile,
+            isUIAudioEnabled: { true },
+            playSoundFile: { url in
+                playedURLs.append(url)
+                return true
+            }
+        )
+        expect(enabledService.playEmptyTrash())
+        expectEqual(playedURLs, [soundFile])
+
+        playedURLs.removeAll()
+        let disabledService = SystemSoundService(
+            soundURL: soundFile,
+            isUIAudioEnabled: { false },
+            playSoundFile: { url in
+                playedURLs.append(url)
+                return true
+            }
+        )
+        expect(!disabledService.playEmptyTrash())
+        expectEqual(playedURLs, [])
+
+        let missingFile = fixture.root.appendingPathComponent("missing.aif")
+        let missingService = SystemSoundService(
+            soundURL: missingFile,
+            isUIAudioEnabled: { true },
+            playSoundFile: { url in
+                playedURLs.append(url)
+                return true
+            }
+        )
+        expect(!missingService.playEmptyTrash())
+        expectEqual(playedURLs, [])
     }
 
     func testTrashNeedsAccessWhenUnreadable() throws {

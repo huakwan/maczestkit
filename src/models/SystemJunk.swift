@@ -179,6 +179,19 @@ struct JunkCleanReport: Equatable, Sendable {
     let freedBytes: Int64
     let cleanedCount: Int
     let failedCount: Int
+    let cleanedTrashCount: Int
+
+    init(
+        freedBytes: Int64,
+        cleanedCount: Int,
+        failedCount: Int,
+        cleanedTrashCount: Int = 0
+    ) {
+        self.freedBytes = freedBytes
+        self.cleanedCount = cleanedCount
+        self.failedCount = failedCount
+        self.cleanedTrashCount = cleanedTrashCount
+    }
 }
 
 enum JunkStage: Equatable, Sendable {

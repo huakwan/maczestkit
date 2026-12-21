@@ -74,6 +74,7 @@ final class AppState: ObservableObject {
     private let launchServicesService = LaunchServicesService.current
     private let homebrewService = HomebrewService.current
     private let selfUpdateService = SelfUpdateService.current
+    private let soundService = SystemSoundService.shared
 
     @Published var selectedSection: SidebarSection = .systemJunk
     @Published var navigationBlockedMessage: String?
@@ -701,6 +702,9 @@ final class AppState: ObservableObject {
         await refreshStorage(forceTrashScan: true)
         junkStage = .done(report)
         isCleaningJunk = false
+        if report.cleanedCount > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     func dismissJunkDone() {
@@ -785,6 +789,9 @@ final class AppState: ObservableObject {
         await refreshStorage(forceTrashScan: true)
         orphanedStage = .done(report)
         isRemovingOrphans = false
+        if report.movedCount > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     func dismissOrphanedDone() {
@@ -917,6 +924,9 @@ final class AppState: ObservableObject {
         await refreshStorage(forceTrashScan: true)
         largeOldFilesStage = .done(report)
         isRemovingLargeOldFiles = false
+        if report.movedCount > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     func dismissLargeOldFilesDone() {
@@ -1034,6 +1044,9 @@ final class AppState: ObservableObject {
         await refreshStorage(forceTrashScan: true)
         launchServicesStage = .done(report)
         isRemovingLaunchServices = false
+        if report.removedCount > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     func dismissLaunchServicesDone() {
@@ -1110,6 +1123,9 @@ final class AppState: ObservableObject {
         await refreshStorage(forceTrashScan: false)
         slimmerStage = .done(report)
         isSlimmingApps = false
+        if report.slimmedApps > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     func dismissSlimmerDone() {
@@ -1204,6 +1220,9 @@ final class AppState: ObservableObject {
         await refreshStorage(forceTrashScan: true)
         devEnvironmentStage = .done(report)
         isCleaningDevEnvironments = false
+        if report.movedCount > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     func dismissDevEnvDone() {
@@ -1264,6 +1283,9 @@ final class AppState: ObservableObject {
             devEnvironmentStage = .done(report)
         }
         isCleaningDevEnvironments = false
+        if report.movedCount > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     func initializePipPythonIfNeeded() {
@@ -1386,11 +1408,13 @@ final class AppState: ObservableObject {
             }.value
             devEnvironmentGroups = rescanned
             await refreshStorage(forceTrashScan: false)
+            isUninstallingPipPackages = false
+            soundService.playEmptyTrash()
         } else {
             let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             pipErrorMessage = detail.isEmpty ? result.stdout : detail
+            isUninstallingPipPackages = false
         }
-        isUninstallingPipPackages = false
     }
 
     // MARK: - Homebrew
@@ -1557,7 +1581,7 @@ final class AppState: ObservableObject {
         guard homebrewCleanupConfirmation?.id == confirmation.id, !isHomebrewBusy else { return }
         homebrewCleanupConfirmation = nil
         let cmd = confirmation.pruneAll ? "brew cleanup --prune=all" : "brew cleanup"
-        await performHomebrewOperation(title: "Running Homebrew Cleanup", command: cmd, refreshDisk: true) { service, onOutput in
+        await performHomebrewOperation(title: "Running Homebrew Cleanup", command: cmd, refreshDisk: true, playSoundOnSuccess: true) { service, onOutput in
             service.runCleanup(pruneAll: confirmation.pruneAll, onOutput: onOutput)
         }
     }
@@ -1585,7 +1609,7 @@ final class AppState: ObservableObject {
         guard homebrewUninstallConfirmation?.id == package.id, !isHomebrewBusy else { return }
         homebrewUninstallConfirmation = nil
         let cmd = package.kind == .cask ? "brew uninstall --cask \(package.name)" : "brew uninstall \(package.name)"
-        await performHomebrewOperation(title: "Uninstalling \(package.displayName)", command: cmd, refreshDisk: true) { service, onOutput in
+        await performHomebrewOperation(title: "Uninstalling \(package.displayName)", command: cmd, refreshDisk: true, playSoundOnSuccess: true) { service, onOutput in
             service.uninstallPackage(name: package.name, kind: package.kind, onOutput: onOutput)
         }
     }
@@ -1637,6 +1661,7 @@ final class AppState: ObservableObject {
         title: String,
         command: String,
         refreshDisk: Bool = false,
+        playSoundOnSuccess: Bool = false,
         operation: @escaping @Sendable (HomebrewService, @escaping HomebrewService.OutputHandler) -> HomebrewCommandResult
     ) async {
         guard !isHomebrewBusy else { return }
@@ -1690,6 +1715,9 @@ final class AppState: ObservableObject {
             homebrewCLISession = session
         }
         homebrewActiveOperation = nil
+        if playSoundOnSuccess && result.isSuccess {
+            soundService.playEmptyTrash()
+        }
     }
 
     private nonisolated static func loadHomebrewSnapshot(
@@ -1823,6 +1851,10 @@ final class AppState: ObservableObject {
         }.value
 
         isEmptyingTrash = false
+        if result.removedCount > 0 {
+            soundService.playEmptyTrash()
+        }
+
         await refreshStorage(forceTrashScan: true)
 
         if result.failedCount > 0 {
@@ -1850,6 +1882,9 @@ final class AppState: ObservableObject {
         await refreshStorage(forceTrashScan: true)
         isRemoving = false
         report = result
+        if result.movedApps > 0 || result.movedRelatedFiles > 0 {
+            soundService.playEmptyTrash()
+        }
     }
 
     @discardableResult

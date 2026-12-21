@@ -123,6 +123,7 @@ struct SystemStorageService: Sendable {
 
     func emptyTrash() -> EmptyTrashResult {
         var freedBytes: Int64 = 0
+        var removedCount = 0
         var failedCount = 0
 
         for directory in trashDirectories() {
@@ -149,11 +150,16 @@ struct SystemStorageService: Sendable {
                     failedCount += 1
                 } else {
                     freedBytes += itemSize
+                    removedCount += 1
                 }
             }
         }
 
-        return EmptyTrashResult(freedBytes: freedBytes, failedCount: failedCount)
+        return EmptyTrashResult(
+            freedBytes: freedBytes,
+            removedCount: removedCount,
+            failedCount: failedCount
+        )
     }
 
     private static func isIgnoredTrashEntry(_ url: URL) -> Bool {

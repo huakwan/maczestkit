@@ -516,6 +516,7 @@ struct SystemJunkTests {
 
         // normalCache + lockedTrash = 2 cleaned; replacedCache (TOCTOU) + lockedCache = 2 failed.
         expectEqual(report.cleanedCount, 2)
+        expectEqual(report.cleanedTrashCount, 1)
         expectEqual(report.failedCount, 2)
         expect(report.freedBytes > 0)
         expect(!FileManager.default.fileExists(atPath: normalCache.path))

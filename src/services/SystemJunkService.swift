@@ -643,6 +643,7 @@ struct SystemJunkService: Sendable {
         var freedBytes: Int64 = 0
         var cleanedCount = 0
         var failedCount = 0
+        var cleanedTrashCount = 0
 
         for item in plan.items {
             guard isDeletable(item.url),
@@ -672,12 +673,20 @@ struct SystemJunkService: Sendable {
             if didRemove && !item.url.lstatExists {
                 cleanedCount += 1
                 freedBytes += item.size
+                if isInTrash {
+                    cleanedTrashCount += 1
+                }
             } else {
                 failedCount += 1
             }
         }
 
-        return JunkCleanReport(freedBytes: freedBytes, cleanedCount: cleanedCount, failedCount: failedCount)
+        return JunkCleanReport(
+            freedBytes: freedBytes,
+            cleanedCount: cleanedCount,
+            failedCount: failedCount,
+            cleanedTrashCount: cleanedTrashCount
+        )
     }
 }
 

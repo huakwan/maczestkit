@@ -43,5 +43,6 @@ enum TrashStatus: Equatable, Sendable {
 
 struct EmptyTrashResult: Equatable, Sendable {
     let freedBytes: Int64
+    let removedCount: Int
     let failedCount: Int
 }
