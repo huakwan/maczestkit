@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.4](https://github.com/huakwan/maczestkit/compare/v1.3.3...v1.3.4) (2026-12-21)
+
+### Features
+
+* sound play non-blocking trash audio after clean actions ([308f730](https://github.com/huakwan/maczestkit/commit/308f7307c6077d50c1c0ee2cf6c3f454d350ece6))
+
 ## [1.3.3](https://github.com/huakwan/maczestkit/compare/v1.3.2...v1.3.3) (2026-12-19)
 
 ### Bug Fixes
