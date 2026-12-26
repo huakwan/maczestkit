@@ -5,6 +5,10 @@ struct SelfUpdateTests {
     static func runAll() async throws {
         let tests: [(String, () async throws -> Void)] = [
             ("SelfUpdateService parses GitHub releases, skips drafts, and detects up-to-date versions", { try testGitHubReleaseParsing() }),
+            ("SelfUpdateService sanitizes release bodies by stripping install guides and comments", { testSanitizeReleaseBody() }),
+            ("SelfUpdateService extracts single- and multi-version changelog notes", { testExtractChangelogNotes() }),
+            ("SelfUpdateService parses structured release note blocks", { testParseReleaseNoteBlocks() }),
+            ("SelfUpdateService enriches update checks from CHANGELOG.md with graceful fallback", { try await testCheckForUpdatesChangelogFallback() }),
             ("SelfUpdateService parses SHA-256 checksum lines and rejects malformed hashes", { testSHA256Parsing() }),
             ("SelfUpdateService computes streaming SHA-256 file digests", { try testSHA256FileHashing() }),
             ("SelfUpdateService stages verified updates and rejects bad checksums, missing checksums, untrusted URLs, or bundle IDs", { try await testDownloadAndStageVerification() }),
@@ -112,6 +116,215 @@ struct SelfUpdateTests {
         } catch let error as SelfUpdateError {
             expect(error == .invalidReleaseResponse)
         }
+    }
+
+    private static func testSanitizeReleaseBody() {
+        let guideOnly = """
+        <!-- maczestkit-install-guide-start -->
+        ## Requirements
+
+        - macOS 14.0 (Sonoma) or later
+        <!-- maczestkit-install-guide-end -->
+        """
+        expect(SelfUpdateService.sanitizeReleaseBody(guideOnly) == nil)
+        expect(SelfUpdateService.sanitizeReleaseBody(nil) == nil)
+
+        let withCustomNotes = """
+        <!-- maczestkit-changelog-start -->
+        ## What's Changed
+
+        ### Bug Fixes
+
+        * Fixed self-update popup notes.
+        <!-- maczestkit-changelog-end -->
+
+        <!-- maczestkit-install-guide-start -->
+        ## Requirements
+        - macOS 14.0
+        <!-- maczestkit-install-guide-end -->
+
+        **Full Changelog**: https://github.com/huakwan/maczestkit/compare/v1.3.4...v1.3.5
+        """
+        let sanitized = SelfUpdateService.sanitizeReleaseBody(withCustomNotes)
+        expect(sanitized == "## What's Changed\n\n### Bug Fixes\n\n* Fixed self-update popup notes.")
+
+        let bareFullChangelog = "Full Changelog: https://github.com/huakwan/maczestkit/compare/v1.3.4...v1.3.5\n"
+        expect(SelfUpdateService.sanitizeReleaseBody(bareFullChangelog) == nil)
+    }
+
+    private static func testExtractChangelogNotes() {
+        let changelog = """
+        # Changelog
+
+        ## [1.3.5](https://github.com/huakwan/maczestkit/compare/v1.3.4...v1.3.5) (2026-12-26)
+
+        ### Bug Fixes
+
+        * **self-update:** enforce checksums ([b341582](https://github.com/huakwan/maczestkit/commit/b341582c5f6ae02afb62e2c1c3cb546bf275ad3a))
+        * updates validate external URL schemes ([259b3e0](https://github.com/huakwan/maczestkit/commit/259b3e0e7143868ca7215239b07490f467c1e2f6))
+
+        ## [1.3.4](https://github.com/huakwan/maczestkit/compare/v1.3.3...v1.3.4) (2026-12-21)
+
+        ### Features
+
+        * sound play non-blocking trash audio ([308f730](https://github.com/huakwan/maczestkit/commit/308f7307c6077d50c1c0ee2cf6c3f454d350ece6))
+
+        ## [1.3.3](https://github.com/huakwan/maczestkit/compare/v1.3.2...v1.3.3) (2026-12-19)
+
+        ### Bug Fixes
+
+        * window center main window on launch ([f06bba4](https://github.com/huakwan/maczestkit/commit/f06bba45dc3bd84e19b005d2d9637a434cf506af))
+
+        ## [1.3.2](https://github.com/huakwan/maczestkit/compare/v1.3.1...v1.3.2) (2026-12-10)
+
+        ### Features
+
+        * older feature ([734b8b8](https://github.com/huakwan/maczestkit/commit/734b8b827fdd6ad0aaf6783828ca9d56b19505ab))
+
+        ## 1.0.0 (2026-12-01)
+
+        ### Features
+
+        * initial release ([0155e6d](https://github.com/huakwan/maczestkit/commit/0155e6d0b390f2c43a5eb20d7fc635daf87947f8))
+        """
+
+        // Single-version upgrade omits redundant version heading and strips commit hash links
+        let single = SelfUpdateService.extractChangelogNotes(
+            from: changelog,
+            currentVersion: "1.3.4",
+            latestVersion: "1.3.5"
+        )
+        expect(single == """
+        ### Bug Fixes
+
+        * **self-update:** enforce checksums
+        * updates validate external URL schemes
+        """)
+
+        // Multi-version upgrade includes every skipped version up to latest and excludes <= current
+        let multi = SelfUpdateService.extractChangelogNotes(
+            from: changelog,
+            currentVersion: "1.3.2",
+            latestVersion: "1.3.5"
+        )
+        expect(multi == """
+        ## v1.3.5 (2026-12-26)
+
+        ### Bug Fixes
+
+        * **self-update:** enforce checksums
+        * updates validate external URL schemes
+
+        ## v1.3.4 (2026-12-21)
+
+        ### Features
+
+        * sound play non-blocking trash audio
+
+        ## v1.3.3 (2026-12-19)
+
+        ### Bug Fixes
+
+        * window center main window on launch
+        """)
+
+        // Heading without compare link (e.g. ## 1.0.0 (2026-12-01))
+        let initial = SelfUpdateService.extractChangelogNotes(
+            from: changelog,
+            currentVersion: "0.9.0",
+            latestVersion: "1.0.0"
+        )
+        expect(initial == """
+        ### Features
+
+        * initial release
+        """)
+    }
+
+    private static func testParseReleaseNoteBlocks() {
+        let notes = """
+        ## [v1.3.5](https://github.com/huakwan/maczestkit/compare/v1.3.4...v1.3.5) (2026-12-26)
+
+        ### Bug Fixes
+
+        * **self-update:** enforce checksums
+        - validate URL schemes
+
+        #### Details
+
+        Extra context paragraph.
+        """
+        let blocks = SelfUpdateService.parseReleaseNoteBlocks(notes)
+        expect(blocks == [
+            .versionHeading("v1.3.5 (2026-12-26)"),
+            .sectionHeading("Bug Fixes"),
+            .bullet("**self-update:** enforce checksums"),
+            .bullet("validate URL schemes"),
+            .sectionHeading("Details"),
+            .paragraph("Extra context paragraph.")
+        ])
+    }
+
+    private static func testCheckForUpdatesChangelogFallback() async throws {
+        let releaseJSON = """
+        {
+          "tag_name": "v1.3.5",
+          "body": "<!-- maczestkit-install-guide-start -->\\n## Requirements\\n- macOS 14.0\\n<!-- maczestkit-install-guide-end -->",
+          "html_url": "https://github.com/huakwan/maczestkit/releases/tag/v1.3.5",
+          "draft": false,
+          "published_at": "2026-12-26T07:00:00Z",
+          "assets": [
+            {
+              "name": "MacZestKit-1.3.5.zip",
+              "browser_download_url": "https://github.com/huakwan/maczestkit/releases/download/v1.3.5/MacZestKit-1.3.5.zip"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let changelogMD = """
+        # Changelog
+
+        ## [1.3.5](https://github.com/huakwan/maczestkit/compare/v1.3.4...v1.3.5) (2026-12-26)
+
+        ### Bug Fixes
+
+        * enforce checksums ([b341582](https://github.com/huakwan/maczestkit/commit/b341582c5f6ae02afb62e2c1c3cb546bf275ad3a))
+        """.data(using: .utf8)!
+
+        let enrichedService = SelfUpdateService(
+            fetchData: { url in
+                if url.host == "api.github.com" {
+                    return (releaseJSON, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+                expect(url.absoluteString == "https://raw.githubusercontent.com/huakwan/maczestkit/v1.3.5/CHANGELOG.md")
+                return (changelogMD, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+        guard case .updateAvailable(let enrichedRelease) = await enrichedService.checkForUpdates(currentVersion: "1.3.4") else {
+            throw Failure("Expected updateAvailable when CHANGELOG.md succeeds")
+        }
+        expect(enrichedRelease.releaseNotes == "### Bug Fixes\n\n* enforce checksums")
+
+        // 404 on CHANGELOG.md must fall back to sanitized release body without failing the update check
+        let fallbackService = SelfUpdateService(
+            fetchData: { url in
+                if url.host == "api.github.com" {
+                    return (releaseJSON, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+                return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+        guard case .updateAvailable(let fallbackRelease) = await fallbackService.checkForUpdates(currentVersion: "1.3.4") else {
+            throw Failure("Expected updateAvailable even when CHANGELOG.md returns 404")
+        }
+        expect(fallbackRelease.releaseNotes == nil)
+
+        // Check tagName path traversal guard on changelogURL
+        expect(enrichedService.changelogURL(for: "v1.3.5") != nil)
+        expect(enrichedService.changelogURL(for: "../main") == nil)
+        expect(enrichedService.changelogURL(for: "tags/v1.3.5") == nil)
+        expect(enrichedService.changelogURL(for: "") == nil)
     }
 
     private static func testSHA256Parsing() {

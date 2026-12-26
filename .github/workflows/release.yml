@@ -156,6 +156,38 @@ jobs:
           <!-- maczestkit-install-guide-end -->
           EOF
 
+          VERSION="$VERSION" python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          changelog_path = Path("CHANGELOG.md")
+          out_path = Path("build/changelog-section.md")
+          out_path.write_text("", encoding="utf-8")
+
+          if changelog_path.exists():
+              content = changelog_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+              heading_re = re.compile(
+                  rf"^##\s+\[?v?{re.escape(version)}\]?(?:\([^)]*\))?(?:\s*\([^)]*\))?\s*$",
+                  re.MULTILINE,
+              )
+              match = heading_re.search(content)
+              if match:
+                  start = match.end()
+                  next_heading = re.search(r"^##\s+", content[start:], re.MULTILINE)
+                  end = start + next_heading.start() if next_heading else len(content)
+                  body = content[start:end].strip()
+                  if body:
+                      section = (
+                          "<!-- maczestkit-changelog-start -->\n"
+                          "## What's Changed\n\n"
+                          f"{body}\n"
+                          "<!-- maczestkit-changelog-end -->\n"
+                      )
+                      out_path.write_text(section, encoding="utf-8")
+          PY
+
           assets=(
             "build/MacZestKit-${VERSION}.dmg"
             "build/MacZestKit-${VERSION}.dmg.sha256"
@@ -169,23 +201,44 @@ jobs:
           import re
           from pathlib import Path
 
-          guide = Path("build/release-notes.md").read_text().strip()
-          existing = Path("build/existing-body.md").read_text() if Path("build/existing-body.md").exists() else ""
+          changelog = Path("build/changelog-section.md").read_text(encoding="utf-8").strip() if Path("build/changelog-section.md").exists() else ""
+          guide = Path("build/release-notes.md").read_text(encoding="utf-8").strip()
+          existing = Path("build/existing-body.md").read_text(encoding="utf-8") if Path("build/existing-body.md").exists() else ""
+          existing = re.sub(
+              r"<!-- maczestkit-changelog-start -->.*?<!-- maczestkit-changelog-end -->\s*",
+              "",
+              existing,
+              flags=re.DOTALL,
+          )
           existing = re.sub(
               r"<!-- maczestkit-install-guide-start -->.*?<!-- maczestkit-install-guide-end -->\s*",
               "",
               existing,
               flags=re.DOTALL,
           ).strip()
-          combined = f"{guide}\n\n{existing}\n" if existing else f"{guide}\n"
-          Path("build/final-release-notes.md").write_text(combined)
+          parts = [p for p in (changelog, guide, existing) if p]
+          Path("build/final-release-notes.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
           PY
             gh release edit "$TAG" --title "MacZestKit ${VERSION}" --notes-file build/final-release-notes.md
           else
-            gh release create "$TAG" "${assets[@]}" \
-              --title "MacZestKit ${VERSION}" \
-              --notes "$(cat build/release-notes.md)" \
-              --generate-notes
+            python3 - <<'PY'
+          from pathlib import Path
+
+          changelog = Path("build/changelog-section.md").read_text(encoding="utf-8").strip() if Path("build/changelog-section.md").exists() else ""
+          guide = Path("build/release-notes.md").read_text(encoding="utf-8").strip()
+          parts = [p for p in (changelog, guide) if p]
+          Path("build/final-release-notes.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+          PY
+            if [ -s build/changelog-section.md ]; then
+              gh release create "$TAG" "${assets[@]}" \
+                --title "MacZestKit ${VERSION}" \
+                --notes-file build/final-release-notes.md
+            else
+              gh release create "$TAG" "${assets[@]}" \
+                --title "MacZestKit ${VERSION}" \
+                --notes-file build/final-release-notes.md \
+                --generate-notes
+            fi
           fi
 
       - name: Update Homebrew Cask on main

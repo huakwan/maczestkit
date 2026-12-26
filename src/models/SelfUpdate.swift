@@ -13,6 +13,26 @@ struct SelfUpdateRelease: Equatable, Sendable {
     let zipDownloadURL: URL
     let checksumURL: URL?
     let expectedSHA256: String?
+
+    func withReleaseNotes(_ releaseNotes: String?) -> SelfUpdateRelease {
+        SelfUpdateRelease(
+            version: version,
+            tagName: tagName,
+            releaseNotes: releaseNotes,
+            publishedAt: publishedAt,
+            htmlURL: htmlURL,
+            zipDownloadURL: zipDownloadURL,
+            checksumURL: checksumURL,
+            expectedSHA256: expectedSHA256
+        )
+    }
+}
+
+enum SelfUpdateNoteBlock: Equatable, Sendable {
+    case versionHeading(String)
+    case sectionHeading(String)
+    case bullet(String)
+    case paragraph(String)
 }
 
 enum SelfUpdateCheckResult: Equatable, Sendable {

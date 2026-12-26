@@ -19,6 +19,9 @@ struct SelfUpdateService: Sendable {
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com"
     ]
+    static let allowedChangelogHosts: Set<String> = [
+        "raw.githubusercontent.com"
+    ]
 
     static let current = SelfUpdateService()
 
@@ -58,13 +61,48 @@ struct SelfUpdateService: Sendable {
         URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     }
 
+    func changelogURL(for tagName: String) -> URL? {
+        guard !tagName.isEmpty,
+              !tagName.contains("/"),
+              !tagName.contains(".."),
+              tagName.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let encodedTag = tagName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "https://raw.githubusercontent.com/\(repository)/\(encodedTag)/CHANGELOG.md"),
+              Self.isTrustedGitHubURL(url, allowedHosts: Self.allowedChangelogHosts) else {
+            return nil
+        }
+        return url
+    }
+
     func checkForUpdates(currentVersion: String) async -> SelfUpdateCheckResult {
         do {
             let (data, response) = try await fetchData(latestReleaseAPIURL)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 return .failed("GitHub Releases returned HTTP \(http.statusCode).")
             }
-            return try Self.parseGitHubRelease(data: data, currentVersion: currentVersion)
+            let result = try Self.parseGitHubRelease(data: data, currentVersion: currentVersion)
+            guard case .updateAvailable(let release) = result else {
+                return result
+            }
+            if let changelogURL = changelogURL(for: release.tagName),
+               let (changelogData, changelogResponse) = try? await fetchData(changelogURL) {
+                let isOK: Bool
+                if let http = changelogResponse as? HTTPURLResponse {
+                    isOK = (200..<300).contains(http.statusCode)
+                } else {
+                    isOK = true
+                }
+                if isOK,
+                   let markdown = String(data: changelogData, encoding: .utf8),
+                   let extractedNotes = Self.extractChangelogNotes(
+                       from: markdown,
+                       currentVersion: currentVersion,
+                       latestVersion: release.version
+                   ) {
+                    return .updateAvailable(release.withReleaseNotes(extractedNotes))
+                }
+            }
+            return result
         } catch {
             return .failed(error.localizedDescription)
         }
@@ -299,11 +337,10 @@ struct SelfUpdateService: Sendable {
             throw SelfUpdateError.invalidReleaseResponse
         }
 
-        let trimmedNotes = payload.body?.trimmingCharacters(in: .whitespacesAndNewlines)
         let release = SelfUpdateRelease(
             version: latestVersion,
             tagName: payload.tagName,
-            releaseNotes: (trimmedNotes?.isEmpty == false) ? trimmedNotes : nil,
+            releaseNotes: Self.sanitizeReleaseBody(payload.body),
             publishedAt: payload.publishedAt,
             htmlURL: payload.htmlURL,
             zipDownloadURL: zipAsset.browserDownloadURL,
@@ -311,6 +348,216 @@ struct SelfUpdateService: Sendable {
             expectedSHA256: nil
         )
         return .updateAvailable(release)
+    }
+
+    static func sanitizeReleaseBody(_ rawBody: String?) -> String? {
+        guard var text = rawBody else { return nil }
+        text = text.replacingOccurrences(of: "\r\n", with: "\n")
+
+        let installGuidePattern = #"<!--\s*maczestkit-install-guide-start\s*-->.*?<!--\s*maczestkit-install-guide-end\s*-->"#
+        if let regex = try? NSRegularExpression(pattern: installGuidePattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+            text = regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        }
+
+        let commentPattern = #"<!--.*?-->"#
+        if let regex = try? NSRegularExpression(pattern: commentPattern, options: [.dotMatchesLineSeparators]) {
+            text = regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        }
+
+        let fullChangelogPattern = #"^[ \t]*(?:\*\*Full Changelog\*\*|Full Changelog):.*$"#
+        if let regex = try? NSRegularExpression(pattern: fullChangelogPattern, options: [.caseInsensitive, .anchorsMatchLines]) {
+            text = regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        }
+
+        let collapsedLines = collapseBlankLines(in: text)
+        return collapsedLines.isEmpty ? nil : collapsedLines
+    }
+
+    static func extractChangelogNotes(
+        from markdown: String,
+        currentVersion: String,
+        latestVersion: String
+    ) -> String? {
+        let normalizedCurrent = AppVersionComparator.normalize(currentVersion)
+        let normalizedLatest = AppVersionComparator.normalize(latestVersion)
+        let normalizedMarkdown = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+
+        struct ChangelogSection {
+            let version: String
+            let date: String?
+            let body: String
+        }
+
+        let headingRegex = try? NSRegularExpression(
+            pattern: #"^##\s+\[?v?([0-9]+(?:\.[0-9]+)+)\]?(?:\([^)]*\))?(?:\s*\((\d{4}-\d{2}-\d{2})\))?\s*$"#
+        )
+        let commitLinkRegex = try? NSRegularExpression(
+            pattern: #"\s*\(\[[0-9a-fA-F]{6,40}\]\(https?://[^)]+\)\)\s*$"#
+        )
+
+        var rawSections: [(version: String, date: String?, lines: [String])] = []
+        var activeSection: (version: String, date: String?, lines: [String])?
+
+        for line in normalizedMarkdown.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("## ") {
+                if let current = activeSection {
+                    rawSections.append(current)
+                    activeSection = nil
+                }
+                if let regex = headingRegex,
+                   let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+                   let versionRange = Range(match.range(at: 1), in: trimmed) {
+                    let version = AppVersionComparator.normalize(String(trimmed[versionRange]))
+                    let date: String?
+                    if let dateRange = Range(match.range(at: 2), in: trimmed) {
+                        date = String(trimmed[dateRange])
+                    } else {
+                        date = nil
+                    }
+                    if !version.isEmpty {
+                        activeSection = (version: version, date: date, lines: [])
+                    }
+                }
+                continue
+            }
+            if var current = activeSection {
+                current.lines.append(line)
+                activeSection = current
+            }
+        }
+        if let current = activeSection {
+            rawSections.append(current)
+        }
+
+        func cleanSectionBody(_ lines: [String]) -> String {
+            var cleaned: [String] = []
+            var pendingHeading: String?
+
+            for rawLine in lines {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty {
+                    if !cleaned.isEmpty, cleaned.last != "" {
+                        cleaned.append("")
+                    }
+                    continue
+                }
+                if trimmed.hasPrefix("### ") || trimmed.hasPrefix("#### ") {
+                    pendingHeading = trimmed
+                    continue
+                }
+
+                var processed = trimmed
+                if (processed.hasPrefix("* ") || processed.hasPrefix("- ")),
+                   let regex = commitLinkRegex {
+                    processed = regex.stringByReplacingMatches(
+                        in: processed,
+                        range: NSRange(processed.startIndex..., in: processed),
+                        withTemplate: ""
+                    ).trimmingCharacters(in: .whitespaces)
+                }
+
+                if let heading = pendingHeading {
+                    if !cleaned.isEmpty, cleaned.last != "" {
+                        cleaned.append("")
+                    }
+                    cleaned.append(heading)
+                    cleaned.append("")
+                    pendingHeading = nil
+                }
+                cleaned.append(processed)
+            }
+
+            return collapseBlankLines(in: cleaned.joined(separator: "\n"))
+        }
+
+        let sections: [ChangelogSection] = rawSections.compactMap { raw in
+            let body = cleanSectionBody(raw.lines)
+            guard !body.isEmpty else { return nil }
+            return ChangelogSection(version: raw.version, date: raw.date, body: body)
+        }
+
+        var selected = sections.filter { section in
+            AppVersionComparator.isNewer(section.version, than: normalizedCurrent)
+                && !AppVersionComparator.isNewer(section.version, than: normalizedLatest)
+        }
+        if selected.isEmpty {
+            selected = sections.filter { $0.version == normalizedLatest }
+        }
+        guard !selected.isEmpty else { return nil }
+
+        if selected.count == 1 {
+            return selected[0].body
+        }
+
+        return selected.map { section in
+            let title = section.date.map { "## v\(section.version) (\($0))" } ?? "## v\(section.version)"
+            return "\(title)\n\n\(section.body)"
+        }.joined(separator: "\n\n")
+    }
+
+    static func parseReleaseNoteBlocks(_ notes: String) -> [SelfUpdateNoteBlock] {
+        let normalized = notes.replacingOccurrences(of: "\r\n", with: "\n")
+        let markdownLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
+        var blocks: [SelfUpdateNoteBlock] = []
+
+        for rawLine in normalized.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+
+            if line.hasPrefix("## ") {
+                var heading = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                if let regex = markdownLinkRegex {
+                    heading = regex.stringByReplacingMatches(
+                        in: heading,
+                        range: NSRange(heading.startIndex..., in: heading),
+                        withTemplate: "$1"
+                    )
+                }
+                if !heading.isEmpty {
+                    blocks.append(.versionHeading(heading))
+                }
+            } else if line.hasPrefix("#### ") {
+                let heading = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if !heading.isEmpty {
+                    blocks.append(.sectionHeading(heading))
+                }
+            } else if line.hasPrefix("### ") {
+                let heading = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                if !heading.isEmpty {
+                    blocks.append(.sectionHeading(heading))
+                }
+            } else if line.hasPrefix("* ") || line.hasPrefix("- ") {
+                let item = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !item.isEmpty {
+                    blocks.append(.bullet(item))
+                }
+            } else {
+                blocks.append(.paragraph(line))
+            }
+        }
+        return blocks
+    }
+
+    private static func collapseBlankLines(in text: String) -> String {
+        var result: [String] = []
+        var sawBlank = false
+        for rawLine in text.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                if !result.isEmpty && !sawBlank {
+                    result.append("")
+                }
+                sawBlank = true
+            } else {
+                result.append(line)
+                sawBlank = false
+            }
+        }
+        while result.last == "" {
+            result.removeLast()
+        }
+        return result.joined(separator: "\n")
     }
 
     static func parseSHA256(from text: String, expectedFilename: String) -> String? {
@@ -473,7 +720,9 @@ struct SelfUpdateService: Sendable {
     @Sendable
     private static func defaultFetchData(_ url: URL) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        if url.host?.lowercased() == "api.github.com" {
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        }
         request.setValue("MacZestKit-Updater", forHTTPHeaderField: "User-Agent")
         return try await URLSession.shared.data(for: request)
     }

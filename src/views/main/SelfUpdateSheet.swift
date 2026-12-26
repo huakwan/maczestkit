@@ -98,11 +98,7 @@ struct SelfUpdateSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 if let notes = release.releaseNotes {
                     RemovalDialogDetails {
-                        Text(notes)
-                            .font(.callout)
-                            .foregroundStyle(.white.opacity(0.92))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
+                        SelfUpdateNotesView(notes: notes, theme: theme)
                     }
                 } else {
                     Text("A new version of MacZestKit (v\(release.version)) is ready to download and install.")
@@ -245,5 +241,60 @@ struct SelfUpdateSheet: View {
             .buttonStyle(RemovalDialogButtonStyle(theme: theme))
             .keyboardShortcut(.defaultAction)
         }
+    }
+}
+
+private struct SelfUpdateNotesView: View {
+    let notes: String
+    let theme: SectionTheme
+
+    private var blocks: [SelfUpdateNoteBlock] {
+        SelfUpdateService.parseReleaseNoteBlocks(notes)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                switch block {
+                case .versionHeading(let text):
+                    Text(text)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.accent)
+                        .padding(.top, index == 0 ? 0 : 6)
+                case .sectionHeading(let text):
+                    Text(text)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.secondary)
+                        .padding(.top, index == 0 ? 0 : 4)
+                case .bullet(let text):
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("•")
+                            .font(.callout)
+                            .foregroundStyle(theme.accent)
+                        Text(Self.attributedInlineMarkdown(text))
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                case .paragraph(let text):
+                    Text(Self.attributedInlineMarkdown(text))
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.92))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+    }
+
+    private static func attributedInlineMarkdown(_ text: String) -> AttributedString {
+        if let attributed = try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return attributed
+        }
+        return AttributedString(text)
     }
 }
