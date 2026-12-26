@@ -45,6 +45,8 @@ enum SelfUpdateError: LocalizedError, Equatable, Sendable {
     case invalidReleaseResponse
     case noCompatibleAsset
     case downloadFailed(String)
+    case untrustedDownloadURL(String)
+    case missingChecksum
     case checksumMismatch(expected: String, actual: String)
     case extractionFailed(String)
     case invalidBundle(String)
@@ -60,6 +62,10 @@ enum SelfUpdateError: LocalizedError, Equatable, Sendable {
             return "No compatible MacZestKit ZIP update archive was found in this release."
         case .downloadFailed(let message):
             return "Update download failed: \(message)"
+        case .untrustedDownloadURL(let urlString):
+            return "Refused to download update from untrusted URL: \(urlString)"
+        case .missingChecksum:
+            return "Update release is missing a required SHA-256 checksum."
         case .checksumMismatch(let expected, let actual):
             return "Downloaded update failed SHA-256 verification (expected \(expected.prefix(12))…, got \(actual.prefix(12))…)."
         case .extractionFailed(let message):

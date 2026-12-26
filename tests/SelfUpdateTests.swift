@@ -7,7 +7,8 @@ struct SelfUpdateTests {
             ("SelfUpdateService parses GitHub releases, skips drafts, and detects up-to-date versions", { try testGitHubReleaseParsing() }),
             ("SelfUpdateService parses SHA-256 checksum lines and rejects malformed hashes", { testSHA256Parsing() }),
             ("SelfUpdateService computes streaming SHA-256 file digests", { try testSHA256FileHashing() }),
-            ("SelfUpdateService stages verified updates and rejects bad checksums or bundle IDs", { try await testDownloadAndStageVerification() }),
+            ("SelfUpdateService stages verified updates and rejects bad checksums, missing checksums, untrusted URLs, or bundle IDs", { try await testDownloadAndStageVerification() }),
+            ("SelfUpdateService validates code signing team IDs and authorities", { try testCodeSignIdentityValidation() }),
             ("SelfUpdateService enforces install guards and swaps or rolls back bundles safely", { try testScheduleAndInstallScript() })
         ]
 
@@ -70,6 +71,47 @@ struct SelfUpdateTests {
         } catch let error as SelfUpdateError {
             expect(error == .invalidReleaseResponse)
         }
+        let untrustedAssetJSON = """
+        {
+          "tag_name": "v0.3.0",
+          "body": "",
+          "html_url": "https://github.com/huakwan/maczestkit/releases/tag/v0.3.0",
+          "draft": false,
+          "assets": [
+            {
+              "name": "MacZestKit-0.3.0.zip",
+              "browser_download_url": "https://evil.example/MacZestKit-0.3.0.zip"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        do {
+            _ = try SelfUpdateService.parseGitHubRelease(data: untrustedAssetJSON, currentVersion: "0.1.0")
+            throw Failure("Expected untrusted asset URL to throw invalidReleaseResponse")
+        } catch let error as SelfUpdateError {
+            expect(error == .invalidReleaseResponse)
+        }
+
+        let httpHTMLJSON = """
+        {
+          "tag_name": "v0.3.0",
+          "body": "",
+          "html_url": "http://github.com/huakwan/maczestkit/releases/tag/v0.3.0",
+          "draft": false,
+          "assets": [
+            {
+              "name": "MacZestKit-0.3.0.zip",
+              "browser_download_url": "https://github.com/huakwan/maczestkit/releases/download/v0.3.0/MacZestKit-0.3.0.zip"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        do {
+            _ = try SelfUpdateService.parseGitHubRelease(data: httpHTMLJSON, currentVersion: "0.1.0")
+            throw Failure("Expected http html_url to throw invalidReleaseResponse")
+        } catch let error as SelfUpdateError {
+            expect(error == .invalidReleaseResponse)
+        }
     }
 
     private static func testSHA256Parsing() {
@@ -124,14 +166,14 @@ struct SelfUpdateTests {
         let expectedHash = SHA256.hash(data: zipPayload).map { String(format: "%02x", $0) }.joined()
         let checksumText = "\(expectedHash)  MacZestKit-0.2.0.zip\n"
 
-        let zipURL = URL(string: "https://example.com/MacZestKit-0.2.0.zip")!
-        let checksumURL = URL(string: "https://example.com/MacZestKit-0.2.0.zip.sha256")!
+        let zipURL = URL(string: "https://github.com/huakwan/maczestkit/releases/download/v0.2.0/MacZestKit-0.2.0.zip")!
+        let checksumURL = URL(string: "https://github.com/huakwan/maczestkit/releases/download/v0.2.0/MacZestKit-0.2.0.zip.sha256")!
         let release = SelfUpdateRelease(
             version: "0.2.0",
             tagName: "v0.2.0",
             releaseNotes: nil,
             publishedAt: nil,
-            htmlURL: URL(string: "https://example.com/release")!,
+            htmlURL: URL(string: "https://github.com/huakwan/maczestkit/releases/tag/v0.2.0")!,
             zipDownloadURL: zipURL,
             checksumURL: checksumURL,
             expectedSHA256: nil
@@ -206,6 +248,163 @@ struct SelfUpdateTests {
                 throw Failure("Unexpected error: \(error)")
             }
         }
+
+        // Missing checksum must fail closed
+        let releaseWithoutChecksum = SelfUpdateRelease(
+            version: "0.2.0",
+            tagName: "v0.2.0",
+            releaseNotes: nil,
+            publishedAt: nil,
+            htmlURL: URL(string: "https://github.com/huakwan/maczestkit/releases/tag/v0.2.0")!,
+            zipDownloadURL: zipURL,
+            checksumURL: nil,
+            expectedSHA256: nil
+        )
+        do {
+            _ = try await validService.downloadAndStageUpdate(releaseWithoutChecksum)
+            throw Failure("Expected missingChecksum error when no checksum is provided")
+        } catch let error as SelfUpdateError {
+            expect(error == .missingChecksum)
+        }
+
+        // Untrusted download URL must fail closed
+        let untrustedRelease = SelfUpdateRelease(
+            version: "0.2.0",
+            tagName: "v0.2.0",
+            releaseNotes: nil,
+            publishedAt: nil,
+            htmlURL: URL(string: "https://github.com/huakwan/maczestkit/releases/tag/v0.2.0")!,
+            zipDownloadURL: URL(string: "https://evil.example/MacZestKit-0.2.0.zip")!,
+            checksumURL: nil,
+            expectedSHA256: expectedHash
+        )
+        do {
+            _ = try await validService.downloadAndStageUpdate(untrustedRelease)
+            throw Failure("Expected untrustedDownloadURL error for non-GitHub URL")
+        } catch let error as SelfUpdateError {
+            if case .untrustedDownloadURL = error { } else {
+                throw Failure("Unexpected error: \(error)")
+            }
+        }
+
+        // HTTP download URL must fail closed
+        let httpRelease = SelfUpdateRelease(
+            version: "0.2.0",
+            tagName: "v0.2.0",
+            releaseNotes: nil,
+            publishedAt: nil,
+            htmlURL: URL(string: "https://github.com/huakwan/maczestkit/releases/tag/v0.2.0")!,
+            zipDownloadURL: URL(string: "http://github.com/huakwan/maczestkit/releases/download/v0.2.0/MacZestKit-0.2.0.zip")!,
+            checksumURL: nil,
+            expectedSHA256: expectedHash
+        )
+        do {
+            _ = try await validService.downloadAndStageUpdate(httpRelease)
+            throw Failure("Expected untrustedDownloadURL error for HTTP URL")
+        } catch let error as SelfUpdateError {
+            if case .untrustedDownloadURL = error { } else {
+                throw Failure("Unexpected error: \(error)")
+            }
+        }
+    }
+
+    private static func testCodeSignIdentityValidation() throws {
+        let devIDOutput = """
+        Executable=/Applications/MacZestKit.app/Contents/MacOS/MacZestKit
+        Identifier=com.huakwan.maczestkit
+        Format=app bundle with Mach-O universal (x86_64 arm64)
+        Authority=Developer ID Application: Example Corp (TEAM123456)
+        Authority=Developer ID Certification Authority
+        TeamIdentifier=TEAM123456
+        """
+        let otherTeamOutput = """
+        Identifier=com.huakwan.maczestkit
+        Authority=Developer ID Application: Attacker (TEAM999999)
+        TeamIdentifier=TEAM999999
+        """
+        let adHocOutput = """
+        Identifier=com.huakwan.maczestkit
+        Signature=adhoc
+        TeamIdentifier=not set
+        """
+        let wrongIDOutput = """
+        Identifier=com.attacker.fake
+        Authority=Developer ID Application: Example Corp (TEAM123456)
+        TeamIdentifier=TEAM123456
+        """
+        let localCertOutput = """
+        Identifier=com.huakwan.maczestkit
+        Authority=MacZestKit Local Signing
+        TeamIdentifier=not set
+        """
+        let otherLocalCertOutput = """
+        Identifier=com.huakwan.maczestkit
+        Authority=Other Local Cert
+        TeamIdentifier=not set
+        """
+
+        let devID = SelfUpdateService.parseCodeSignMetadata(devIDOutput)
+        expect(devID.identifier == "com.huakwan.maczestkit")
+        expect(devID.teamIdentifier == "TEAM123456")
+        expect(devID.authorities.first == "Developer ID Application: Example Corp (TEAM123456)")
+        expect(!devID.isAdHoc)
+
+        let adHoc = SelfUpdateService.parseCodeSignMetadata(adHocOutput)
+        expect(adHoc.teamIdentifier == nil)
+        expect(adHoc.isAdHoc)
+
+        // Matching team ID succeeds
+        try SelfUpdateService.validateSigningIdentity(
+            staged: devID,
+            current: devID,
+            expectedBundleID: "com.huakwan.maczestkit"
+        )
+
+        // Mismatched team ID rejected
+        let otherTeam = SelfUpdateService.parseCodeSignMetadata(otherTeamOutput)
+        do {
+            try SelfUpdateService.validateSigningIdentity(staged: otherTeam, current: devID, expectedBundleID: "com.huakwan.maczestkit")
+            throw Failure("Expected team ID mismatch to fail")
+        } catch let error as SelfUpdateError {
+            if case .invalidBundle = error { } else { throw Failure("Unexpected error: \(error)") }
+        }
+
+        // Downgrade from Team ID to ad-hoc rejected
+        do {
+            try SelfUpdateService.validateSigningIdentity(staged: adHoc, current: devID, expectedBundleID: "com.huakwan.maczestkit")
+            throw Failure("Expected downgrade from Team ID to ad-hoc to fail")
+        } catch let error as SelfUpdateError {
+            if case .invalidBundle = error { } else { throw Failure("Unexpected error: \(error)") }
+        }
+
+        // Mismatched identifier rejected
+        let wrongID = SelfUpdateService.parseCodeSignMetadata(wrongIDOutput)
+        do {
+            try SelfUpdateService.validateSigningIdentity(staged: wrongID, current: devID, expectedBundleID: "com.huakwan.maczestkit")
+            throw Failure("Expected identifier mismatch to fail")
+        } catch let error as SelfUpdateError {
+            if case .invalidBundle = error { } else { throw Failure("Unexpected error: \(error)") }
+        }
+
+        // Matching authority succeeds; downgrade or mismatch rejected
+        let localCert = SelfUpdateService.parseCodeSignMetadata(localCertOutput)
+        let otherLocalCert = SelfUpdateService.parseCodeSignMetadata(otherLocalCertOutput)
+        try SelfUpdateService.validateSigningIdentity(staged: localCert, current: localCert, expectedBundleID: "com.huakwan.maczestkit")
+        do {
+            try SelfUpdateService.validateSigningIdentity(staged: adHoc, current: localCert, expectedBundleID: "com.huakwan.maczestkit")
+            throw Failure("Expected downgrade from authority to ad-hoc to fail")
+        } catch let error as SelfUpdateError {
+            if case .invalidBundle = error { } else { throw Failure("Unexpected error: \(error)") }
+        }
+        do {
+            try SelfUpdateService.validateSigningIdentity(staged: otherLocalCert, current: localCert, expectedBundleID: "com.huakwan.maczestkit")
+            throw Failure("Expected authority mismatch to fail")
+        } catch let error as SelfUpdateError {
+            if case .invalidBundle = error { } else { throw Failure("Unexpected error: \(error)") }
+        }
+
+        // Ad-hoc to ad-hoc succeeds
+        try SelfUpdateService.validateSigningIdentity(staged: adHoc, current: adHoc, expectedBundleID: "com.huakwan.maczestkit")
     }
 
     private static func testScheduleAndInstallScript() throws {
@@ -261,23 +460,33 @@ struct SelfUpdateTests {
         try Data("new-marker".utf8).write(to: stagedApp.appendingPathComponent("Contents/marker.txt"))
         let backupApp = stagingRoot.appendingPathComponent("MacZestKit.backup.app", isDirectory: true)
 
-        let scriptURL = stagingRoot.appendingPathComponent("install_update.sh")
         let installScript = SelfUpdateService.makeInstallScript()
         expect(installScript.contains("trap '' HUP"))
-        try installScript.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        expect(installScript.contains("[ ! -L \"$STAGED_APP\" ]"))
+        expect(installScript.contains("[ ! -L \"$TARGET_APP\" ]"))
 
         let missingStaged = stagingRoot.appendingPathComponent("Missing.app", isDirectory: true)
         let missingStatus = try runInstallScript(
-            scriptURL: scriptURL,
+            script: installScript,
             arguments: [missingStaged.path, targetApp.path, "999999", backupApp.path, stagingRoot.path]
         )
         expect(missingStatus != 0)
         let preservedMarker = try String(contentsOf: targetApp.appendingPathComponent("Contents/marker.txt"), encoding: .utf8)
         expect(preservedMarker == "old-marker")
 
+        // Symlinked staged app must be rejected
+        let symlinkStaged = stagingRoot.appendingPathComponent("Symlink.app", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkStaged, withDestinationURL: stagedApp)
+        let symlinkStatus = try runInstallScript(
+            script: installScript,
+            arguments: [symlinkStaged.path, targetApp.path, "999999", backupApp.path, stagingRoot.path]
+        )
+        expect(symlinkStatus != 0)
+        let preservedAfterSymlink = try String(contentsOf: targetApp.appendingPathComponent("Contents/marker.txt"), encoding: .utf8)
+        expect(preservedAfterSymlink == "old-marker")
+
         let status = try runInstallScript(
-            scriptURL: scriptURL,
+            script: installScript,
             arguments: [stagedApp.path, targetApp.path, "999999", backupApp.path, stagingRoot.path]
         )
         expect(status == 0)
@@ -296,9 +505,6 @@ struct SelfUpdateTests {
         )
         try Data("live-marker".utf8).write(to: liveStagedApp.appendingPathComponent("Contents/marker.txt"))
         let liveBackupApp = liveStagingRoot.appendingPathComponent("MacZestKit.backup.app", isDirectory: true)
-        let liveScriptURL = liveStagingRoot.appendingPathComponent("install_update.sh")
-        try installScript.write(to: liveScriptURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: liveScriptURL.path)
 
         let sleeper = Process()
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -312,7 +518,7 @@ struct SelfUpdateTests {
         }
 
         let liveStatus = try runInstallScript(
-            scriptURL: liveScriptURL,
+            script: installScript,
             arguments: [liveStagedApp.path, targetApp.path, String(sleeperPID), liveBackupApp.path, liveStagingRoot.path]
         )
         reaped.wait()
@@ -322,10 +528,10 @@ struct SelfUpdateTests {
         expect(!FileManager.default.fileExists(atPath: liveStagingRoot.path))
     }
 
-    private static func runInstallScript(scriptURL: URL, arguments: [String]) throws -> Int32 {
+    private static func runInstallScript(script: String, arguments: [String]) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [scriptURL.path] + arguments
+        process.arguments = ["-c", script, "maczestkit-updater"] + arguments
         var env = ProcessInfo.processInfo.environment
         env["MACZESTKIT_SKIP_RELAUNCH"] = "1"
         process.environment = env

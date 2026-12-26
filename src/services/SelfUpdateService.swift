@@ -2,6 +2,24 @@ import CryptoKit
 import Foundation
 
 struct SelfUpdateService: Sendable {
+    struct CodeSignIdentity: Equatable, Sendable {
+        let identifier: String?
+        let teamIdentifier: String?
+        let authorities: [String]
+        let isAdHoc: Bool
+    }
+
+    static let allowedReleasePageHosts: Set<String> = [
+        "github.com",
+        "www.github.com"
+    ]
+    static let allowedDownloadHosts: Set<String> = [
+        "github.com",
+        "www.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    ]
+
     static let current = SelfUpdateService()
 
     let repository: String
@@ -10,7 +28,7 @@ struct SelfUpdateService: Sendable {
     let downloadFile: @Sendable (URL, @Sendable @escaping (Double?) -> Void) async throws -> URL
     let extractZip: @Sendable (URL, URL) throws -> Void
     let verifyCodeSignature: @Sendable (URL) throws -> Void
-    let launchInstallerScript: @Sendable (URL, [String]) throws -> Void
+    let launchInstallerScript: @Sendable (String, [String]) throws -> Void
 
     init(
         repository: String = "huakwan/maczestkit",
@@ -18,15 +36,21 @@ struct SelfUpdateService: Sendable {
         fetchData: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = SelfUpdateService.defaultFetchData,
         downloadFile: @escaping @Sendable (URL, @Sendable @escaping (Double?) -> Void) async throws -> URL = SelfUpdateService.defaultDownloadFile,
         extractZip: @escaping @Sendable (URL, URL) throws -> Void = SelfUpdateService.defaultExtractZip,
-        verifyCodeSignature: @escaping @Sendable (URL) throws -> Void = SelfUpdateService.defaultVerifyCodeSignature,
-        launchInstallerScript: @escaping @Sendable (URL, [String]) throws -> Void = SelfUpdateService.defaultLaunchInstallerScript
+        verifyCodeSignature: (@Sendable (URL) throws -> Void)? = nil,
+        launchInstallerScript: @escaping @Sendable (String, [String]) throws -> Void = SelfUpdateService.defaultLaunchInstallerScript
     ) {
         self.repository = repository
         self.expectedBundleID = expectedBundleID
         self.fetchData = fetchData
         self.downloadFile = downloadFile
         self.extractZip = extractZip
-        self.verifyCodeSignature = verifyCodeSignature
+        self.verifyCodeSignature = verifyCodeSignature ?? { appURL in
+            try SelfUpdateService.defaultVerifyCodeSignature(
+                appURL,
+                currentAppURL: Bundle.main.bundleURL,
+                expectedBundleID: expectedBundleID
+            )
+        }
         self.launchInstallerScript = launchInstallerScript
     }
 
@@ -51,6 +75,14 @@ struct SelfUpdateService: Sendable {
         onProgress: @Sendable @escaping (Double?) -> Void = { _ in },
         onVerifying: @Sendable @escaping () -> Void = {}
     ) async throws -> URL {
+        guard Self.isTrustedGitHubURL(release.zipDownloadURL, allowedHosts: Self.allowedDownloadHosts) else {
+            throw SelfUpdateError.untrustedDownloadURL(release.zipDownloadURL.absoluteString)
+        }
+        if let checksumURL = release.checksumURL,
+           !Self.isTrustedGitHubURL(checksumURL, allowedHosts: Self.allowedDownloadHosts) {
+            throw SelfUpdateError.untrustedDownloadURL(checksumURL.absoluteString)
+        }
+
         let zipURL = try await downloadFile(release.zipDownloadURL, onProgress)
         defer { try? FileManager.default.removeItem(at: zipURL) }
 
@@ -67,16 +99,21 @@ struct SelfUpdateService: Sendable {
             }
         }
 
-        if let expectedHash {
-            let actualHash = try Self.sha256Hex(of: zipURL)
-            guard actualHash == expectedHash else {
-                throw SelfUpdateError.checksumMismatch(expected: expectedHash, actual: actualHash)
-            }
+        guard let expectedHash else {
+            throw SelfUpdateError.missingChecksum
+        }
+        let actualHash = try Self.sha256Hex(of: zipURL)
+        guard actualHash == expectedHash else {
+            throw SelfUpdateError.checksumMismatch(expected: expectedHash, actual: actualHash)
         }
 
         let stagingRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("MacZestKitUpdate-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: stagingRoot,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
 
         do {
             try extractZip(zipURL, stagingRoot)
@@ -90,8 +127,13 @@ struct SelfUpdateService: Sendable {
     }
 
     func validateExtractedApp(at appURL: URL, expectedVersion: String) throws {
+        guard appURL.hasUnredirectedPath else {
+            throw SelfUpdateError.invalidBundle("Application bundle path contains unexpected symbolic links.")
+        }
+
         let infoPlistURL = appURL.appendingPathComponent("Contents/Info.plist")
-        guard let plistData = try? Data(contentsOf: infoPlistURL),
+        guard infoPlistURL.hasUnredirectedPath,
+              let plistData = try? Data(contentsOf: infoPlistURL),
               let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any] else {
             throw SelfUpdateError.invalidBundle("Missing or unreadable Info.plist.")
         }
@@ -108,13 +150,18 @@ struct SelfUpdateService: Sendable {
             throw SelfUpdateError.invalidBundle("Bundle version '\(rawVersion)' does not match release '\(expectedVersion)'.")
         }
 
-        guard let executableName = plist["CFBundleExecutable"] as? String, !executableName.isEmpty else {
+        guard let executableName = plist["CFBundleExecutable"] as? String,
+              !executableName.isEmpty,
+              executableName != ".",
+              executableName != "..",
+              !executableName.contains("/") else {
             throw SelfUpdateError.invalidBundle("Missing CFBundleExecutable.")
         }
         let executableURL = appURL
             .appendingPathComponent("Contents/MacOS", isDirectory: true)
             .appendingPathComponent(executableName)
-        guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
+        guard executableURL.hasUnredirectedPath,
+              FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw SelfUpdateError.invalidBundle("Missing executable '\(executableName)'.")
         }
 
@@ -132,15 +179,19 @@ struct SelfUpdateService: Sendable {
             throw SelfUpdateError.targetNotWritable(parentDir.path)
         }
 
+        guard stagedApp.hasUnredirectedPath else {
+            throw SelfUpdateError.invalidBundle("Staged application path contains unexpected symbolic links.")
+        }
+        if targetApp.lstatExists && !targetApp.hasUnredirectedPath {
+            throw SelfUpdateError.invalidBundle("Target application path contains unexpected symbolic links.")
+        }
+
         let stagingRoot = stagedApp.deletingLastPathComponent()
         let backupApp = stagingRoot.appendingPathComponent("MacZestKit.backup.app", isDirectory: true)
-        let scriptURL = stagingRoot.appendingPathComponent("install_update.sh")
 
         do {
-            try Self.makeInstallScript().write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
             try launchInstallerScript(
-                scriptURL,
+                Self.makeInstallScript(),
                 [stagedApp.path, targetApp.path, String(currentPID), backupApp.path, stagingRoot.path]
             )
         } catch let error as SelfUpdateError {
@@ -153,16 +204,18 @@ struct SelfUpdateService: Sendable {
     private func locateAppBundle(in stagingRoot: URL) throws -> URL {
         let preferred = stagingRoot.appendingPathComponent("MacZestKit.app", isDirectory: true)
         var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: preferred.path, isDirectory: &isDirectory), isDirectory.boolValue {
+        if FileManager.default.fileExists(atPath: preferred.path, isDirectory: &isDirectory),
+           isDirectory.boolValue,
+           preferred.hasUnredirectedPath {
             return preferred
         }
 
         let children = (try? FileManager.default.contentsOfDirectory(
             at: stagingRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         )) ?? []
-        if let app = children.first(where: { $0.pathExtension == "app" }) {
+        if let app = children.first(where: { $0.pathExtension == "app" && $0.hasUnredirectedPath }) {
             return app
         }
         throw SelfUpdateError.invalidBundle("MacZestKit.app was not found inside the downloaded archive.")
@@ -237,6 +290,15 @@ struct SelfUpdateService: Sendable {
         let checksumAsset = payload.assets.first(where: { $0.name.lowercased() == expectedChecksumName })
             ?? payload.assets.first(where: { $0.name.lowercased() == "sha256sums.txt" })
 
+        guard isTrustedGitHubURL(payload.htmlURL, allowedHosts: allowedReleasePageHosts),
+              isTrustedGitHubURL(zipAsset.browserDownloadURL, allowedHosts: allowedDownloadHosts) else {
+            throw SelfUpdateError.invalidReleaseResponse
+        }
+        if let checksumAsset,
+           !isTrustedGitHubURL(checksumAsset.browserDownloadURL, allowedHosts: allowedDownloadHosts) {
+            throw SelfUpdateError.invalidReleaseResponse
+        }
+
         let trimmedNotes = payload.body?.trimmingCharacters(in: .whitespacesAndNewlines)
         let release = SelfUpdateRelease(
             version: latestVersion,
@@ -298,9 +360,72 @@ struct SelfUpdateService: Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    static func isTrustedGitHubURL(_ url: URL, allowedHosts: Set<String>) -> Bool {
+        guard url.isSafeHTTPSURL, let host = url.host?.lowercased() else {
+            return false
+        }
+        return allowedHosts.contains(host)
+    }
+
+    static func parseCodeSignMetadata(_ output: String) -> CodeSignIdentity {
+        var identifier: String?
+        var teamIdentifier: String?
+        var authorities: [String] = []
+        var isAdHoc = false
+
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("Identifier=") {
+                let value = String(line.dropFirst("Identifier=".count)).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty { identifier = value }
+            } else if line.hasPrefix("TeamIdentifier=") {
+                let value = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty && value.lowercased() != "not set" {
+                    teamIdentifier = value
+                }
+            } else if line.hasPrefix("Authority=") {
+                let value = String(line.dropFirst("Authority=".count)).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty { authorities.append(value) }
+            } else if line.hasPrefix("Signature=") {
+                let value = String(line.dropFirst("Signature=".count)).trimmingCharacters(in: .whitespaces)
+                if value.lowercased() == "adhoc" {
+                    isAdHoc = true
+                }
+            }
+        }
+
+        return CodeSignIdentity(
+            identifier: identifier,
+            teamIdentifier: teamIdentifier,
+            authorities: authorities,
+            isAdHoc: isAdHoc
+        )
+    }
+
+    static func validateSigningIdentity(
+        staged: CodeSignIdentity,
+        current: CodeSignIdentity?,
+        expectedBundleID: String
+    ) throws {
+        if let stagedID = staged.identifier, stagedID != expectedBundleID {
+            throw SelfUpdateError.invalidBundle("Unexpected signing identifier '\(stagedID)'.")
+        }
+
+        guard let current else { return }
+
+        if let currentTeam = current.teamIdentifier {
+            guard !staged.isAdHoc, staged.teamIdentifier == currentTeam else {
+                throw SelfUpdateError.invalidBundle("Code signing team identifier does not match the installed application.")
+            }
+        } else if let currentAuthority = current.authorities.first {
+            guard !staged.isAdHoc, staged.authorities.first == currentAuthority else {
+                throw SelfUpdateError.invalidBundle("Code signing authority does not match the installed application.")
+            }
+        }
+    }
+
     static func makeInstallScript() -> String {
         """
-        #!/bin/sh
         set -eu
         trap '' HUP
 
@@ -319,7 +444,8 @@ struct SelfUpdateService: Sendable {
             sleep 0.5
         done
 
-        [ -d "$STAGED_APP" ] || exit 1
+        [ ! -L "$STAGED_APP" ] && [ -d "$STAGED_APP" ] || exit 1
+        [ ! -L "$TARGET_APP" ] || exit 1
 
         rm -rf "$BACKUP_APP"
         if [ -e "$TARGET_APP" ]; then
@@ -387,26 +513,61 @@ struct SelfUpdateService: Sendable {
     }
 
     @Sendable
-    private static func defaultVerifyCodeSignature(_ appURL: URL) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        process.arguments = ["--verify", "--deep", "--strict", appURL.path]
-        let errorPipe = Pipe()
-        process.standardError = errorPipe
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+    private static func defaultVerifyCodeSignature(
+        _ appURL: URL,
+        currentAppURL: URL? = Bundle.main.bundleURL,
+        expectedBundleID: String = "com.huakwan.maczestkit"
+    ) throws {
+        let verifyProcess = Process()
+        verifyProcess.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verifyProcess.arguments = ["--verify", "--deep", "--strict", appURL.path]
+        let verifyErrorPipe = Pipe()
+        verifyProcess.standardError = verifyErrorPipe
+        try verifyProcess.run()
+        verifyProcess.waitUntilExit()
+        guard verifyProcess.terminationStatus == 0 else {
+            let errorData = verifyErrorPipe.fileHandleForReading.readDataToEndOfFile()
             let message = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
             throw SelfUpdateError.invalidBundle(message?.isEmpty == false ? message! : "Code signature verification failed.")
         }
+
+        let stagedOutput = try readCodeSignDetails(for: appURL)
+        let stagedIdentity = parseCodeSignMetadata(stagedOutput)
+
+        var currentIdentity: CodeSignIdentity?
+        if let currentAppURL, currentAppURL.pathExtension == "app" {
+            let currentOutput = try? readCodeSignDetails(for: currentAppURL)
+            currentIdentity = currentOutput.map(parseCodeSignMetadata)
+        }
+
+        try validateSigningIdentity(
+            staged: stagedIdentity,
+            current: currentIdentity,
+            expectedBundleID: expectedBundleID
+        )
+    }
+
+    private static func readCodeSignDetails(for appURL: URL) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["-dv", "--verbose=4", appURL.path]
+        let outputPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = outputPipe
+        try process.run()
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw SelfUpdateError.invalidBundle("Unable to inspect code signing identity.")
+        }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     @Sendable
-    private static func defaultLaunchInstallerScript(_ scriptURL: URL, arguments: [String]) throws {
+    private static func defaultLaunchInstallerScript(_ script: String, arguments: [String]) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [scriptURL.path] + arguments
+        process.arguments = ["-c", script, "maczestkit-updater"] + arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -428,6 +589,20 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
         lock.lock()
         self.continuation = continuation
         lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let redirectURL = request.url, redirectURL.isSafeHTTPSURL {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
     }
 
     func urlSession(
