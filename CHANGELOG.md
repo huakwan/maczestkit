@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.6](https://github.com/huakwan/maczestkit/compare/v1.3.5...v1.3.6) (2026-12-26)
+
+### Features
+
+* self-update display version changelog notes in update sheet ([9dd0f57](https://github.com/huakwan/maczestkit/commit/9dd0f57916292703e302d1f6cf77f6cffd3ec526))
+
 ## [1.3.5](https://github.com/huakwan/maczestkit/compare/v1.3.4...v1.3.5) (2026-12-26)
 
 ### Bug Fixes
