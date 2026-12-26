@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.5](https://github.com/huakwan/maczestkit/compare/v1.3.4...v1.3.5) (2026-12-26)
+
+### Bug Fixes
+
+* self-update enforce checksums, signing identity, and inline swap ([b341582](https://github.com/huakwan/maczestkit/commit/b341582c5f6ae02afb62e2c1c3cb546bf275ad3a))
+* updates validate external URL schemes and require HTTPS feeds ([259b3e0](https://github.com/huakwan/maczestkit/commit/259b3e0e7143868ca7215239b07490f467c1e2f6))
+
 ## [1.3.4](https://github.com/huakwan/maczestkit/compare/v1.3.3...v1.3.4) (2026-12-21)
 
 ### Features
