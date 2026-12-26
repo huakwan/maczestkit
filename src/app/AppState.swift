@@ -490,6 +490,7 @@ final class AppState: ObservableObject {
     }
 
     func openUpdateURL(_ url: URL) {
+        guard url.isSafeExternalUpdateURL else { return }
         NSWorkspace.shared.open(url)
     }
 

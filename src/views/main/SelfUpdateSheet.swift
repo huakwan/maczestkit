@@ -195,7 +195,9 @@ struct SelfUpdateSheet: View {
 
         case .available(let release):
             Button("View on GitHub") {
-                openURL(release.htmlURL)
+                if release.htmlURL.isSafeHTTPSURL {
+                    openURL(release.htmlURL)
+                }
             }
             .buttonStyle(RemovalDialogButtonStyle(prominent: false))
 
@@ -221,7 +223,9 @@ struct SelfUpdateSheet: View {
         case .failed(_, let release):
             Button("Open Releases Page") {
                 let target = release?.htmlURL ?? URL(string: "https://github.com/huakwan/maczestkit/releases")!
-                openURL(target)
+                if target.isSafeHTTPSURL {
+                    openURL(target)
+                }
             }
             .buttonStyle(RemovalDialogButtonStyle(prominent: false))
 

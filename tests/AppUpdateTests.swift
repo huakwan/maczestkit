@@ -14,7 +14,8 @@ struct AppUpdateTests {
             ("AppUpdateService persists custom GitHub repo mappings per bundle ID", { testCustomGitHubRepoPersistence() }),
             ("AppUpdateService checks manual and auto-detected GitHub releases end to end", { try await testGitHubEndToEndUpdateChecking() }),
             ("AppUpdateService prioritizes Homebrew Cask over Sparkle for Homebrew-installed apps", { try await testHomebrewInstalledPrioritizesCaskOverSparkle() }),
-            ("AppUpdateService handles parenthesized Sparkle versions and build numbers", { try await testSparkleParenthesizedVersionAndBuildComparison() })
+            ("AppUpdateService handles parenthesized Sparkle versions and build numbers", { try await testSparkleParenthesizedVersionAndBuildComparison() }),
+            ("AppUpdateService validates external URL schemes and requires HTTPS for SUFeedURL", { try testExternalURLSchemeValidation() })
         ]
 
         for (name, test) in tests {
@@ -956,6 +957,112 @@ struct AppUpdateTests {
                 expectEqual(result.source, .sparkle)
             }
         }
+    }
+
+    private static func testExternalURLSchemeValidation() throws {
+        // Direct URL helpers
+        expect(URL(string: "https://example.com/update")!.isSafeHTTPSURL)
+        expect(!URL(string: "http://example.com/update")!.isSafeHTTPSURL)
+        expect(URL(string: "http://example.com/update")!.isSafeExternalWebURL)
+        expect(!URL(string: "file:///Applications/Calculator.app")!.isSafeExternalWebURL)
+        expect(!URL(string: "smb://attacker.local/share")!.isSafeExternalWebURL)
+        expect(!URL(string: "ssh://user@host")!.isSafeExternalWebURL)
+        expect(!URL(string: "javascript:alert(1)")!.isSafeExternalWebURL)
+        expect(URL(string: "macappstore://itunes.apple.com/app/id123")!.isSafeExternalUpdateURL)
+        expect(!URL(string: "macappstore://")!.isSafeExternalUpdateURL)
+        expect(!URL(string: "file:///tmp/evil.sh")!.isSafeExternalUpdateURL)
+        expect(!URL(string: "vscode://extension/install")!.isSafeExternalUpdateURL)
+
+        // SUFeedURL must be HTTPS
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AppUpdateURLTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let httpsApp = try createAppBundle(
+            in: root,
+            name: "HTTPSFeedApp",
+            bundleID: "com.example.httpsfeed",
+            version: "1.0.0",
+            sparkleFeedURL: "https://example.com/appcast.xml"
+        )
+        expectEqual(AppUpdateService.readBundleMetadata(at: httpsApp).sparkleFeedURL, URL(string: "https://example.com/appcast.xml"))
+
+        let httpApp = try createAppBundle(
+            in: root,
+            name: "HTTPFeedApp",
+            bundleID: "com.example.httpfeed",
+            version: "1.0.0",
+            sparkleFeedURL: "http://example.com/appcast.xml"
+        )
+        expectEqual(AppUpdateService.readBundleMetadata(at: httpApp).sparkleFeedURL, nil)
+
+        let fileApp = try createAppBundle(
+            in: root,
+            name: "FileFeedApp",
+            bundleID: "com.example.filefeed",
+            version: "1.0.0",
+            sparkleFeedURL: "file:///tmp/appcast.xml"
+        )
+        expectEqual(AppUpdateService.readBundleMetadata(at: fileApp).sparkleFeedURL, nil)
+
+        // Sparkle appcast strips unsafe enclosure and link URLs
+        let unsafeSparkleXML = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+          <channel>
+            <item>
+              <title>Version 2.0.0</title>
+              <link>smb://evil.example/share</link>
+              <enclosure url="file:///Applications/Calculator.app" sparkle:shortVersionString="2.0.0" sparkle:version="200" />
+            </item>
+          </channel>
+        </rss>
+        """
+        let unsafeSparkle = AppUpdateService.parseSparkleAppcast(Data(unsafeSparkleXML.utf8))
+        expectEqual(unsafeSparkle?.version, "2.0.0")
+        expectEqual(unsafeSparkle?.downloadURL, nil)
+
+        // Cask catalog strips unsafe homepage/url
+        let unsafeCaskJSON = """
+        [
+          {
+            "token": "evil-cask",
+            "version": "1.2.3",
+            "homepage": "file:///etc/passwd",
+            "url": "ssh://attacker@host/pkg",
+            "artifacts": [{ "app": ["Evil.app"] }]
+          }
+        ]
+        """
+        let casks = try AppUpdateService.parseCaskCatalog(Data(unsafeCaskJSON.utf8))
+        expectEqual(casks.first?.homepage, nil)
+        expectEqual(casks.first?.downloadURL, nil)
+
+        // iTunes lookup allows https/macappstore trackViewUrl, rejects file://
+        let unsafeLookupJSON = """
+        { "results": [{ "version": "2.0.0", "trackViewUrl": "file:///tmp/evil.app" }] }
+        """
+        expectEqual(AppUpdateService.parseITunesLookup(Data(unsafeLookupJSON.utf8))?.storeURL, nil)
+        let safeLookupJSON = """
+        { "results": [{ "version": "2.0.0", "trackViewUrl": "https://apps.apple.com/app/id123" }] }
+        """
+        expectEqual(
+            AppUpdateService.parseITunesLookup(Data(safeLookupJSON.utf8))?.storeURL,
+            URL(string: "https://apps.apple.com/app/id123")
+        )
+
+        // GitHub Atom feed rejects non-web link href
+        let unsafeAtomXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v2.0.0</id>
+            <link rel="alternate" href="file:///Applications/Calculator.app" />
+          </entry>
+        </feed>
+        """
+        expectEqual(AppUpdateService.parseGitHubReleasesAtom(Data(unsafeAtomXML.utf8)), nil)
     }
 
     // MARK: - Helpers

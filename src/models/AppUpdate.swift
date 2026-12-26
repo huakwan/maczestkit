@@ -340,3 +340,53 @@ enum AppVersionComparator {
         return (core, pre.isEmpty ? nil : pre)
     }
 }
+
+extension URL {
+    var isSafeExternalWebURL: Bool {
+        guard let scheme = scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host, !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    var isSafeHTTPSURL: Bool {
+        guard scheme?.lowercased() == "https",
+              let host, !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    var isSafeExternalUpdateURL: Bool {
+        if isSafeExternalWebURL {
+            return true
+        }
+        guard scheme?.lowercased() == "macappstore",
+              let host, !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    static func safeExternalWebURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.isSafeExternalWebURL else {
+            return nil
+        }
+        return url
+    }
+
+    static func safeAppStoreURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.isSafeHTTPSURL || (url.scheme?.lowercased() == "macappstore" && url.host?.isEmpty == false) else {
+            return nil
+        }
+        return url
+    }
+}

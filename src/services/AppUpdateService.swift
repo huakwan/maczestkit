@@ -492,8 +492,7 @@ struct AppUpdateService: Sendable {
             if let rawFeed = plist["SUFeedURL"] as? String {
                 let trimmed = rawFeed.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let parsed = URL(string: trimmed),
-                   let scheme = parsed.scheme?.lowercased(),
-                   scheme == "https" || scheme == "http" {
+                   parsed.isSafeHTTPSURL {
                     sparkleFeedURL = parsed
                 }
             }
@@ -550,7 +549,7 @@ struct AppUpdateService: Sendable {
         if let trackID = first["trackId"] as? NSNumber {
             storeURL = URL(string: "macappstore://itunes.apple.com/app/id\(trackID.int64Value)")
         } else if let viewString = first["trackViewUrl"] as? String {
-            storeURL = URL(string: viewString)
+            storeURL = URL.safeAppStoreURL(viewString)
         }
         return (version, storeURL)
     }
@@ -566,8 +565,8 @@ struct AppUpdateService: Sendable {
         for item in rawItems {
             guard let token = item["token"] as? String, !token.isEmpty else { continue }
             let version = (item["version"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let homepage = (item["homepage"] as? String).flatMap(URL.init(string:))
-            let downloadURL = (item["url"] as? String).flatMap(URL.init(string:))
+            let homepage = (item["homepage"] as? String).flatMap(URL.safeExternalWebURL)
+            let downloadURL = (item["url"] as? String).flatMap(URL.safeExternalWebURL)
 
             var appNames: [String] = []
             var bundleIDs: Set<String> = []
@@ -1103,7 +1102,7 @@ private final class SparkleAppcastXMLParser: NSObject, XMLParserDelegate {
                 buildVersion = ver
             }
             if let rawURL = Self.attribute(attributeDict, matching: "url"),
-               let parsed = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)) {
+               let parsed = URL.safeExternalWebURL(rawURL) {
                 enclosureURL = parsed
             }
         }
@@ -1135,7 +1134,7 @@ private final class SparkleAppcastXMLParser: NSObject, XMLParserDelegate {
         case "version":
             if !trimmed.isEmpty { buildVersion = trimmed }
         case "link":
-            if !trimmed.isEmpty, let url = URL(string: trimmed) { linkURL = url }
+            if !trimmed.isEmpty, let url = URL.safeExternalWebURL(trimmed) { linkURL = url }
         case "description":
             if !trimmed.isEmpty { descriptionText = trimmed }
         case "channel":
@@ -1230,7 +1229,7 @@ private final class GitHubReleasesAtomXMLParser: NSObject, XMLParserDelegate {
             let rel = attributeDict["rel"]?.lowercased()
             if rel == nil || rel == "alternate",
                let href = attributeDict["href"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-               let parsed = URL(string: href) {
+               let parsed = URL.safeExternalWebURL(href) {
                 alternateURL = parsed
             }
         }

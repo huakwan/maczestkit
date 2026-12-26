@@ -852,7 +852,7 @@ struct HomebrewView: View {
                                     Text(pkg.version)
                                 }
                             }
-                            if let homepage = pkg.homepage, let url = URL(string: homepage) {
+                            if let homepage = pkg.homepage, let url = URL.safeExternalWebURL(homepage) {
                                 GridRow {
                                     Text("Homepage").foregroundStyle(theme.secondary)
                                     Button(homepage) {
