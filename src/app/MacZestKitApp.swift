@@ -141,7 +141,13 @@ struct MacZestKitApp: App {
                     if appDelegate.restoreDockIcon() {
                         NSApp.activate()
                     }
-                    if !didShowFullDiskAccess { showsFullDiskAccess = true }
+                    if !didShowFullDiskAccess {
+                        if FullDiskAccessService.current.status() == .granted {
+                            didShowFullDiskAccess = true
+                        } else {
+                            showsFullDiskAccess = true
+                        }
+                    }
                 }
                 .alert("Full Disk Access", isPresented: $showsFullDiskAccess) {
                     Button("Open Full Disk Access") {
@@ -177,8 +183,8 @@ struct MacZestKitApp: App {
     }
 
     private func openFullDiskAccess() {
-        let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
-        if let pane, NSWorkspace.shared.open(pane) { return }
+        if NSWorkspace.shared.open(FullDiskAccessService.settingsURL) { return }
+        if NSWorkspace.shared.open(FullDiskAccessService.legacySettingsURL) { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
     }
 

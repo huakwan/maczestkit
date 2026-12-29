@@ -398,38 +398,60 @@ struct SystemJunkView: View {
             }
 
             if category.isIncomplete {
+                let hasFDA = state.fullDiskAccessStatus == .granted
+                let bannerMessage = FullDiskAccessService.systemJunkBannerMessage(
+                    unreadableCount: category.unreadableCount,
+                    status: state.fullDiskAccessStatus,
+                    isAdHocSigned: state.isAdHocSigned
+                )
                 HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                    Image(systemName: hasFDA ? "info.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(hasFDA ? theme.secondary : .orange)
                         .accessibilityHidden(true)
-                    Text("Skipped \(category.unreadableCount) unreadable \(category.unreadableCount == 1 ? "location" : "locations"). Grant Full Disk Access in System Settings and scan again.")
+                    Text(bannerMessage)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(hasFDA ? theme.secondary : .orange)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Open Full Disk Access…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                            NSWorkspace.shared.open(url)
+                    if !hasFDA {
+                        Button("Open Full Disk Access…") {
+                            state.openFullDiskAccessSettings()
                         }
+                        .buttonStyle(HeaderPillStyle(fill: 0.18))
+                        .font(.caption.weight(.medium))
+                        .fixedSize()
                     }
-                    .buttonStyle(HeaderPillStyle(fill: 0.18))
-                    .font(.caption.weight(.medium))
-                    .fixedSize()
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                .background(
+                    hasFDA ? AppPalette.surface : .orange.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
             }
 
             Divider().overlay(AppPalette.border)
 
             if category.items.isEmpty && category.isIncomplete {
-                ContentUnavailableView(
-                    "Scan Incomplete",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text("Couldn't read this location. Grant Full Disk Access in System Settings and scan again.")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if state.fullDiskAccessStatus == .granted {
+                    ContentUnavailableView(
+                        "Protected by macOS",
+                        systemImage: "lock.shield",
+                        description: Text("This location is protected by macOS and cannot be scanned.")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView(
+                        "Scan Incomplete",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(
+                            state.isAdHocSigned
+                                ? "Couldn't read this location. Grant Full Disk Access in System Settings and reopen MacZestKit. If it is already enabled from an earlier build, remove it (−) and add it (+) again."
+                                : "Couldn't read this location. Grant Full Disk Access in System Settings, reopen MacZestKit, and scan again."
+                        )
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else if category.items.isEmpty {
                 ContentUnavailableView(
                     "All Clean Here",

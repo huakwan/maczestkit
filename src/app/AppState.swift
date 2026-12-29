@@ -74,7 +74,11 @@ final class AppState: ObservableObject {
     private let launchServicesService = LaunchServicesService.current
     private let homebrewService = HomebrewService.current
     private let selfUpdateService = SelfUpdateService.current
+    private let fullDiskAccessService = FullDiskAccessService.current
     private let soundService = SystemSoundService.shared
+
+    @Published private(set) var fullDiskAccessStatus: FullDiskAccessStatus = FullDiskAccessService.current.status()
+    let isAdHocSigned: Bool = FullDiskAccessService.isCurrentProcessAdHocSigned()
 
     @Published var selectedSection: SidebarSection = .systemJunk
     @Published var navigationBlockedMessage: String?
@@ -617,8 +621,23 @@ final class AppState: ObservableObject {
         await remove(plan)
     }
 
+    func refreshFullDiskAccessStatus() {
+        fullDiskAccessStatus = fullDiskAccessService.status()
+    }
+
+    func openFullDiskAccessSettings() {
+        if NSWorkspace.shared.open(FullDiskAccessService.settingsURL) {
+            return
+        }
+        if NSWorkspace.shared.open(FullDiskAccessService.legacySettingsURL) {
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
+    }
+
     func scanSystemJunk() async {
         guard !isJunkBusy, !isEmptyingTrash else { return }
+        refreshFullDiskAccessStatus()
         junkCleanConfirmation = nil
         isScanningJunk = true
 
@@ -714,6 +733,7 @@ final class AppState: ObservableObject {
 
     func scanOrphanedFiles() async {
         guard !isOrphanBusy else { return }
+        refreshFullDiskAccessStatus()
         orphanedRemovalConfirmation = nil
         isScanningOrphans = true
 
@@ -803,6 +823,7 @@ final class AppState: ObservableObject {
 
     func scanLargeOldFiles() async {
         guard !isLargeOldBusy else { return }
+        refreshFullDiskAccessStatus()
         largeOldRemovalConfirmation = nil
         largeOldScanCheckedCount = 0
         largeOldScanWasPartial = false
@@ -938,6 +959,7 @@ final class AppState: ObservableObject {
 
     func scanLaunchServices() async {
         guard !isScanningLaunchServices, !isRemovingLaunchServices else { return }
+        refreshFullDiskAccessStatus()
         launchServiceRemovalConfirmation = nil
         isScanningLaunchServices = true
 

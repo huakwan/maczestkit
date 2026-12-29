@@ -144,20 +144,25 @@ struct OrphanedFilesView: View {
             }
 
             if report.hasPermissionError {
+                let message = FullDiskAccessService.permissionErrorMessage(
+                    context: "macOS protects folders such as Containers and Preferences.",
+                    status: state.fullDiskAccessStatus,
+                    isAdHocSigned: state.isAdHocSigned
+                )
                 VStack(spacing: 8) {
-                    Text("macOS protects folders such as Containers and Preferences and requires Full Disk Access (which must be re-enabled after rebuilding the app).")
+                    Text(message)
                         .font(.caption)
                         .foregroundStyle(theme.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 520)
 
-                    Button("Open Full Disk Access…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                            NSWorkspace.shared.open(url)
+                    if state.fullDiskAccessStatus != .granted {
+                        Button("Open Full Disk Access…") {
+                            state.openFullDiskAccessSettings()
                         }
+                        .buttonStyle(HeaderPillStyle(fill: 0.18))
+                        .font(.system(size: 13, weight: .medium))
                     }
-                    .buttonStyle(HeaderPillStyle(fill: 0.18))
-                    .font(.system(size: 13, weight: .medium))
                 }
             }
 

@@ -545,20 +545,25 @@ struct LaunchServicesView: View {
             }
 
             if report.hasPermissionError {
+                let message = FullDiskAccessService.permissionErrorMessage(
+                    context: "Global /Library/LaunchAgents and /Library/LaunchDaemons items may require administrator permissions or Full Disk Access.",
+                    status: state.fullDiskAccessStatus,
+                    isAdHocSigned: state.isAdHocSigned
+                )
                 VStack(spacing: 8) {
-                    Text("Global /Library/LaunchAgents and /Library/LaunchDaemons items may require administrator permissions or Full Disk Access.")
+                    Text(message)
                         .font(.caption)
                         .foregroundStyle(theme.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 520)
 
-                    Button("Open Full Disk Access…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                            NSWorkspace.shared.open(url)
+                    if state.fullDiskAccessStatus != .granted {
+                        Button("Open Full Disk Access…") {
+                            state.openFullDiskAccessSettings()
                         }
+                        .buttonStyle(HeaderPillStyle(fill: 0.18))
+                        .font(.system(size: 13, weight: .medium))
                     }
-                    .buttonStyle(HeaderPillStyle(fill: 0.18))
-                    .font(.system(size: 13, weight: .medium))
                 }
             }
 

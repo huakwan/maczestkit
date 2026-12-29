@@ -108,7 +108,7 @@ struct SelfUpdateSheet: View {
                 }
 
                 Label(
-                    "MacZestKit will quit, replace the app bundle, and relaunch automatically. Ad-hoc signed builds may require re-enabling Full Disk Access after updating.",
+                    "MacZestKit will quit, replace the app bundle, and relaunch automatically. For ad-hoc signed builds, remove (−) and re-add (+) MacZestKit in Full Disk Access after updating—toggling the switch off and on is not enough on recent macOS versions.",
                     systemImage: "info.circle"
                 )
                 .font(.caption)
