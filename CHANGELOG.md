@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.7](https://github.com/huakwan/maczestkit/compare/v1.3.6...v1.3.7) (2026-12-29)
+
+### Bug Fixes
+
+* permissions detect full disk access and clarify ad-hoc re-add ([ab07029](https://github.com/huakwan/maczestkit/commit/ab07029d572b8a035ffa762bd4fe42f8116b8a7f))
+
 ## [1.3.6](https://github.com/huakwan/maczestkit/compare/v1.3.5...v1.3.6) (2026-12-26)
 
 ### Features
