@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.9](https://github.com/huakwan/maczestkit/compare/v1.3.8...v1.3.9) (2026-12-31)
+
+### Features
+
+* fda check permission on launch and offer stale entry reset ([212bc45](https://github.com/huakwan/maczestkit/commit/212bc45cfde72b7b95d73c3a3e0d982b30b15cf6))
+
 ## [1.3.8](https://github.com/huakwan/maczestkit/compare/v1.3.7...v1.3.8) (2026-12-31)
 
 ### Bug Fixes
