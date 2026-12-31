@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.8](https://github.com/huakwan/maczestkit/compare/v1.3.7...v1.3.8) (2026-12-31)
+
+### Bug Fixes
+
+* storage bypass cached volume values to refresh free space ([7871830](https://github.com/huakwan/maczestkit/commit/78718306f19e7ff29caa0a0738a906ed8a9e93a6))
+
 ## [1.3.7](https://github.com/huakwan/maczestkit/compare/v1.3.6...v1.3.7) (2026-12-29)
 
 ### Bug Fixes
