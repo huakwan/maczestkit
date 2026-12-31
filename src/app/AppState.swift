@@ -623,6 +623,7 @@ final class AppState: ObservableObject {
 
     func refreshFullDiskAccessStatus() {
         fullDiskAccessStatus = fullDiskAccessService.status()
+        FullDiskAccessService.recordPermissionStatus(fullDiskAccessStatus)
     }
 
     func openFullDiskAccessSettings() {

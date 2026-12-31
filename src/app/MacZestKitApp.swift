@@ -9,6 +9,7 @@ private final class MacZestKitAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var statusItemVisibility: NSKeyValueObservation?
     private var openWindow: (() -> Void)?
+    var hasCheckedFullDiskAccessThisLaunch = false
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         guard statusItem?.isVisible == true else { return true }
@@ -118,10 +119,13 @@ struct MacZestKitApp: App {
 
     @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(MacZestKitAppDelegate.self) private var appDelegate
-    @AppStorage("didShowFullDiskAccessStartupPrompt") private var didShowFullDiskAccess = false
     @AppStorage(menuBarIconPreference) private var showsMenuBarIcon = true
     @LocalState private var showsFullDiskAccess = false
+    @LocalState private var offersFullDiskAccessReset = false
+    @LocalState private var fullDiskAccessResetError: String?
+    @LocalState private var isResettingFullDiskAccess = false
     @LocalState private var minimumContentSize = CGSize.zero
+    private let isAdHocSigned = FullDiskAccessService.isCurrentProcessAdHocSigned()
 
     #if MACZESTKIT_DEV
     @StateObject private var hotReload = HotReloadController()
@@ -141,24 +145,49 @@ struct MacZestKitApp: App {
                     if appDelegate.restoreDockIcon() {
                         NSApp.activate()
                     }
-                    if !didShowFullDiskAccess {
-                        if FullDiskAccessService.current.status() == .granted {
-                            didShowFullDiskAccess = true
-                        } else {
+                    if !appDelegate.hasCheckedFullDiskAccessThisLaunch {
+                        appDelegate.hasCheckedFullDiskAccessThisLaunch = true
+                        let status = FullDiskAccessService.current.status()
+                        FullDiskAccessService.recordPermissionStatus(status)
+                        if status == .denied {
+                            offersFullDiskAccessReset = FullDiskAccessService.shouldOfferPermissionReset(
+                                isAdHocSigned: isAdHocSigned,
+                                previouslyGranted: FullDiskAccessService.hasPreviouslyGrantedPermission()
+                            )
                             showsFullDiskAccess = true
                         }
                     }
                 }
-                .alert("Full Disk Access", isPresented: $showsFullDiskAccess) {
+                .alert("Full Disk Access Required", isPresented: $showsFullDiskAccess) {
+                    if offersFullDiskAccessReset {
+                        Button("Reset Permission & Open Settings") {
+                            resetFullDiskAccessAndOpenSettings()
+                        }
+                        Button("Open Settings Only") {
+                            openFullDiskAccess()
+                        }
+                    } else {
+                        Button("Open Full Disk Access") {
+                            openFullDiskAccess()
+                        }
+                    }
+                    Button("Not Now", role: .cancel) {}
+                } message: {
+                    Text(FullDiskAccessService.startupWarningMessage(offersReset: offersFullDiskAccessReset))
+                }
+                .alert(
+                    "Could Not Reset Permission",
+                    isPresented: Binding(
+                        get: { fullDiskAccessResetError != nil },
+                        set: { if !$0 { fullDiskAccessResetError = nil } }
+                    )
+                ) {
                     Button("Open Full Disk Access") {
-                        didShowFullDiskAccess = true
                         openFullDiskAccess()
                     }
-                    Button("Not Now", role: .cancel) {
-                        didShowFullDiskAccess = true
-                    }
+                    Button("OK", role: .cancel) {}
                 } message: {
-                    Text("MacZestKit uses Full Disk Access to find protected app data, including browser profiles. Allow this copy of MacZestKit in System Settings, then reopen it.")
+                    Text(fullDiskAccessResetError ?? "")
                 }
         }
         .defaultSize(Self.initialWindowFrameSize)
@@ -171,6 +200,8 @@ struct MacZestKitApp: App {
                     NotificationCenter.default.post(name: .macZestKitCheckForUpdates, object: nil)
                 }
                 Button("Full Disk Access…", action: openFullDiskAccess)
+                Button("Reset Full Disk Access…", action: resetFullDiskAccessAndOpenSettings)
+                    .disabled(isResettingFullDiskAccess)
                 Toggle("Show Menu Bar Icon", isOn: $showsMenuBarIcon)
             }
         }
@@ -186,6 +217,27 @@ struct MacZestKitApp: App {
         if NSWorkspace.shared.open(FullDiskAccessService.settingsURL) { return }
         if NSWorkspace.shared.open(FullDiskAccessService.legacySettingsURL) { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
+    }
+
+    private func resetFullDiskAccessAndOpenSettings() {
+        guard !isResettingFullDiskAccess else { return }
+        isResettingFullDiskAccess = true
+        Task.detached(priority: .userInitiated) {
+            let result = FullDiskAccessService.current.resetPermission()
+            await MainActor.run {
+                isResettingFullDiskAccess = false
+                switch result {
+                case .succeeded:
+                    FullDiskAccessService.clearPreviouslyGrantedPermission()
+                    offersFullDiskAccessReset = false
+                    openFullDiskAccess()
+                case .cancelled:
+                    break
+                case .failed(let message):
+                    fullDiskAccessResetError = message
+                }
+            }
+        }
     }
 
     @ViewBuilder
