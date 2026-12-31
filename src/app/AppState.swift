@@ -1660,7 +1660,7 @@ final class AppState: ObservableObject {
     func confirmUntapHomebrewTap(_ tap: HomebrewTap) async {
         guard homebrewUntapConfirmation?.id == tap.id, !isHomebrewBusy else { return }
         homebrewUntapConfirmation = nil
-        await performHomebrewOperation(title: "Removing Tap \(tap.name)", command: "brew untap \(tap.name)") { service, onOutput in
+        await performHomebrewOperation(title: "Removing Tap \(tap.name)", command: "brew untap \(tap.name)", refreshDisk: true) { service, onOutput in
             service.removeTap(tap.name, onOutput: onOutput)
         }
     }

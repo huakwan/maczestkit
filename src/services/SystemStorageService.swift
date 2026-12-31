@@ -25,7 +25,8 @@ struct SystemStorageService: Sendable {
             .volumeAvailableCapacityKey,
             .volumeAvailableCapacityForImportantUsageKey
         ]
-        guard let values = try? volumeURL.resourceValues(forKeys: keys),
+        let queryURL = URL(fileURLWithPath: volumeURL.path, isDirectory: true)
+        guard let values = try? queryURL.resourceValues(forKeys: keys),
               let totalInt = values.volumeTotalCapacity,
               totalInt > 0 else {
             return nil

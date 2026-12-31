@@ -756,8 +756,11 @@ struct ApplicationUninstallerTests {
         expectEqual(zeroTotal.freeFraction, 0)
         expectEqual(zeroTotal.freePercent, 0)
 
-        let startup = SystemStorageService.current.diskSpace()
+        let storageService = SystemStorageService.current
+        let startup = storageService.diskSpace()
+        let repeatedStartup = storageService.diskSpace()
         expect(startup != nil)
+        expect(repeatedStartup != nil)
         if let startup {
             expect(!startup.name.isEmpty)
             expect(startup.totalBytes > 0)
@@ -765,6 +768,18 @@ struct ApplicationUninstallerTests {
             expect(startup.availableBytes <= startup.totalBytes)
             expect((0...100).contains(startup.freePercent))
         }
+        if let repeatedStartup {
+            expect(!repeatedStartup.name.isEmpty)
+            expect(repeatedStartup.totalBytes > 0)
+            expect(repeatedStartup.availableBytes >= 0)
+            expect(repeatedStartup.availableBytes <= repeatedStartup.totalBytes)
+            expect((0...100).contains(repeatedStartup.freePercent))
+        }
+
+        let missingVolume = SystemStorageService(
+            volumeURL: fixture.root.appendingPathComponent("NonexistentVolume", isDirectory: true)
+        )
+        expectEqual(missingVolume.diskSpace(), nil)
     }
 
     func testTrashDiscoverySizeAndSignature() throws {
